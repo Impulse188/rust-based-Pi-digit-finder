@@ -76,6 +76,10 @@ driver_api! {
     free(Address) => "cuMemFree_v2";
     upload(Address, *const c_void, usize) => "cuMemcpyHtoD_v2";
     download(*mut c_void, Address, usize) => "cuMemcpyDtoH_v2";
+    event_new(*mut Handle, u32) => "cuEventCreate";
+    event_drop(Handle) => "cuEventDestroy_v2";
+    record(Handle, Handle) => "cuEventRecord";
+    elapsed(*mut f32, Handle, Handle) => "cuEventElapsedTime";
     launch(Handle, u32, u32, u32, u32, u32, u32, u32, Handle, *mut Handle, *mut Handle) => "cuLaunchKernel";
 }
 
@@ -175,6 +179,8 @@ pub struct Cuda {
     memory: Address,
     size: usize,
     host: Vec<u64>,
+    events: [Handle; 2],
+    pub last_ms: f32,
 }
 
 // SAFETY: CUDA primary contexts may move between host threads. Every operation
@@ -204,6 +210,8 @@ impl Cuda {
             memory: 0,
             size: 0,
             host: Vec::new(),
+            events: [ptr::null_mut(); 2],
+            last_ms: 0.0,
         };
         let api = &state.api;
         let current = api.enter(ctx)?;
@@ -229,6 +237,11 @@ impl Cuda {
                     (api.function)(function, module, label.as_ptr()),
                     "cuModuleGetFunction",
                 )?;
+            }
+            for event in &mut state.events {
+                let mut created = ptr::null_mut();
+                api.check((api.event_new)(&mut created, 0), "cuEventCreate")?;
+                *event = created;
             }
             api.check((api.memory)(&mut free, &mut total), "cuMemGetInfo")?;
         }
@@ -294,6 +307,10 @@ impl Cuda {
                 ),
                 "upload B",
             )?;
+            // Time the transform on the same CUDA stream as the kernels.
+            // Exclude input/output transfers, calibration and CPU validation.
+            let [begin, end] = self.events;
+            api.check((api.record)(begin, ptr::null_mut()), "cuEventRecord(begin)")?;
             launch(
                 api,
                 unpack,
@@ -344,6 +361,7 @@ impl Cuda {
                 h <<= 1;
             }
             launch(api, reconstruct, n, &mut [arg(&io), arg(&(n as u32))])?;
+            api.check((api.record)(end, ptr::null_mut()), "cuEventRecord(end)")?;
             self.host.resize(len, 0);
             api.check(
                 (api.download)(
@@ -353,6 +371,8 @@ impl Cuda {
                 ),
                 "download product",
             )?;
+            // The blocking download has completed all preceding stream work.
+            api.check((api.elapsed)(&mut self.last_ms, begin, end), "cuEventElapsedTime")?;
         }
         drop(current);
         crate::gpu::finish(&self.host, a, b)
@@ -398,6 +418,11 @@ impl Drop for Cuda {
             // SAFETY: handles are initialized only after successful driver
             // calls. No work references host memory after multiply returns.
             unsafe {
+                for event in self.events {
+                    if !event.is_null() {
+                        (self.api.event_drop)(event);
+                    }
+                }
                 if self.memory != 0 {
                     (self.api.free)(self.memory);
                 }

@@ -1,9 +1,15 @@
-PiForge 2.0  |  Windows x64
+PiForge 2.1  |  Windows x64
 
 Extract all files into a writable folder and open Start PiForge.cmd.
 Try 1m for one million places. Press Enter to accept defaults. Choose device
 1 to require native CUDA on the RTX 5080. Choose Y for the additional,
 slower CPU-only Ramanujan check.
+
+Enter uses Auto and can select CUDA. Option 1 queues eligible products on
+the RTX 5080 even when another worker is using it. This can be slower.
+For a timed comparison run Benchmark NVIDIA.cmd. The GPU count and CUDA
+event times cover real products and exclude calibration. Some stages are
+CPU-only. An Intel graphics spike alone cannot identify the compute device.
 
 Double-click Benchmark NVIDIA.cmd to test your RTX 5080, or use PowerShell
 

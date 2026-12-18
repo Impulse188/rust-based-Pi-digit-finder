@@ -1,6 +1,6 @@
 //! Exact integer binary splitting and decimal certification. See MATH.md.
 use crate::{
-    audit, checkpoint,
+    audit, checkpoint, wide,
     gpu::{self, Accelerator},
     progress::Progress,
 };
@@ -178,13 +178,17 @@ fn split(
     result
 }
 
-fn scaled_root(f: Formula, w: u64) -> Result<(Natural, audit::Residues), String> {
+fn scaled_root(f: Formula, w: u64, device: Option<&Accelerator>) -> Result<(Natural, audit::Residues), String> {
     let factor = match f {
         Formula::Chudnovsky => 10_005u32,
         Formula::Ramanujan => 200u32,
     };
-    let radicand = Natural::from(10u8).pow(2 * w) * Natural::from(factor);
-    let (s, rem) = radicand.sqrt_rem();
+    let (s, rem) = if device.is_some() {
+        wide::root(factor, w, device)?
+    } else {
+        let radicand = Natural::from(10u8).pow(2 * w) * Natural::from(factor);
+        radicand.sqrt_rem()
+    };
     let check = audit::root(f, w, &s, &rem)?;
     Ok((s, check))
 }
@@ -335,9 +339,10 @@ fn pass(
     let (sum, mut checks) = series(f, n, job.dir, device, ui)?;
     let Triple { p, mut q, mut t } = sum;
     drop(p);
+    let fast = device.filter(|gpu| f == Formula::Chudnovsky && gpu.supports_wide(w));
     let reduce = || checks.shorten(&mut q, &mut t, w);
     let (reduced, root) = ui.stage("Reduce ratio and compute square root", 0, |_| {
-        rayon::join(reduce, || scaled_root(f, w))
+        rayon::join(reduce, || scaled_root(f, w, fast))
     });
     reduced?;
     let (root, root_check) = root?;
@@ -350,7 +355,7 @@ fn pass(
         |_| -> Result<Option<_>, String> {
             let (num, den) = match f {
                 Formula::Chudnovsky => (
-                    gpu::multiply(device, &(root * Natural::from(426_880u32)), &q),
+                    gpu::scale(device, &(root * Natural::from(426_880u32)), &q),
                     t,
                 ),
                 Formula::Ramanujan => (root * Natural::from(9801u32) * &q, t * Natural::from(40u8)),
@@ -375,7 +380,14 @@ fn pass(
                 num -= part;
                 known = Some((high, scale));
             }
-            let (mut y, rem) = num.div_mod(&den);
+            // A supplied high quotient can leave a very short residual.
+            // Keep the native short division in that case.
+            let (mut y, rem, den) = if fast.is_some() && width >= w / 2 {
+                wide::divide(num, den, fast)?
+            } else {
+                let (y, r) = num.div_mod(&den);
+                (y, r, den)
+            };
             let mut digest = if let Some((high, scale)) = known {
                 if y >= scale {
                     if y == scale {
@@ -407,12 +419,14 @@ fn pass(
         return Ok(None);
     };
     ui.stage("Convert and certify digits", 0, |_| {
-        let mut raw = if slice {
+        let columns = width as usize + usize::from(!slice);
+        let mut raw = if fast.is_some() && width >= wide::MIN_DIGITS {
+            wide::decimal(y, columns, fast)?
+        } else if slice {
             format!("{:0width$}", y, width = width as usize)
         } else {
             y.to_string()
         };
-        drop(y);
         let end = places as usize + usize::from(!slice);
         if raw.len() != end + guard as usize || (!slice && !raw.starts_with('3')) {
             return Err("unexpected result length or integer part".into());

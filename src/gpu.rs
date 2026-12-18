@@ -1,5 +1,5 @@
 //! Dedicated NVIDIA CUDA and OpenCL acceleration for exact large products. All OpenCL
-//! handles are owned by one session. Other workers use the CPU if it is busy.
+//! handles are owned by one session. Auto keeps workers busy if the GPU is in use.
 use crate::{audit::Residues, progress::Progress};
 use malachite_nz::natural::Natural;
 use opencl3::command_queue::CommandQueue;
@@ -10,7 +10,8 @@ use opencl3::memory::{Buffer, ClMem, CL_MEM_READ_WRITE};
 use opencl3::program::Program;
 use opencl3::types::CL_BLOCKING;
 use std::ptr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use crate::progress::DeviceStats;
 use std::time::{Duration, Instant};
 
 const MAX_POINTS: usize = 1 << 26;
@@ -50,6 +51,8 @@ fn preference(name: &str, bytes: usize, filter: Option<&str>) -> Option<(bool, u
 }
 
 enum Backend {
+    #[cfg(test)]
+    Reference,
     Cuda(crate::cuda::Cuda),
     OpenCl(Driver),
 }
@@ -57,12 +60,16 @@ enum Backend {
 impl Backend {
     fn multiply(&mut self, a: &Natural, b: &Natural) -> Result<Natural, String> {
         match self {
+            #[cfg(test)]
+            Self::Reference => Ok(a * b),
             Self::Cuda(d) => d.multiply(a, b),
             Self::OpenCl(d) => d.multiply(a, b),
         }
     }
     fn properties(&self) -> (String, usize) {
         match self {
+            #[cfg(test)]
+            Self::Reference => ("CPU simulation".into(), MAX_POINTS),
             Self::Cuda(d) => (d.name.clone(), d.max_points),
             Self::OpenCl(d) => (format!("OpenCL / {}", d.name), d.max_points),
         }
@@ -72,6 +79,8 @@ impl Backend {
 pub struct Accelerator {
     session: Mutex<Session>,
     threshold: usize,
+    required: bool,
+    stats: Arc<DeviceStats>,
     max_points: usize,
 }
 
@@ -104,6 +113,14 @@ impl Accelerator {
         match result {
             Ok((active, report)) => {
                 ui.note(&report);
+                if let Some(gpu) = &active {
+                    ui.track(gpu.stats.clone());
+                    ui.note(if gpu.required {
+                        "Dedicated GPU selected. Eligible products wait for the device."
+                    } else {
+                        "Auto selected NVIDIA. Busy workers can also multiply on the CPU."
+                    });
+                }
                 Ok(active)
             }
             Err(e) if mode == Mode::Auto => {
@@ -163,6 +180,8 @@ impl Accelerator {
                 Some(Self {
                     session,
                     threshold,
+                    required: mode != Mode::Auto,
+                    stats: Arc::new(DeviceStats::default()),
                     max_points,
                 }),
                 format!("{report}. GPU enabled."),
@@ -174,21 +193,43 @@ impl Accelerator {
         }
     }
 
-    fn attempt(&self, a: &Natural, b: &Natural) -> Option<Natural> {
+    // Keep the additional fixed-point buffers within the transform capacity.
+    // The largest operand pair uses at most 2 * ceil(3.322*d/64) + 16 words.
+    pub fn supports_wide(&self, digits: u64) -> bool {
+        let words = 2 * (digits * 3322).div_ceil(64000) as usize + 16;
+        digits >= crate::wide::MIN_DIGITS
+            && (self.required || words >= 2 * self.threshold + 16)
+            && words.next_power_of_two() <= self.max_points / 4
+    }
+
+    fn attempt(&self, a: &Natural, b: &Natural, final_scale: bool) -> Option<Natural> {
         let (x, y) = (a.as_limbs_asc().len(), b.as_limbs_asc().len());
-        if x.min(y) < self.threshold
+        let force = final_scale && self.required;
+        if x.min(y) == 0
             || (x + y).next_power_of_two() > self.max_points / 4
-            || x.max(y) > 4 * x.min(y)
+            || (!force && (x.min(y) < self.threshold || x.max(y) > 4 * x.min(y)))
         {
             return None;
         }
-        let mut session = self.session.try_lock().ok()?;
+        // The device lock is never held across rayon::join. In explicit mode
+        // backpressure keeps eligible products on the chosen GPU.
+        let mut session = if self.required {
+            self.session.lock().ok()?
+        } else {
+            self.session.try_lock().ok()?
+        };
         if session.failure.is_some() {
             return None;
         }
         match session.driver.multiply(a, b) {
             Ok(product) => {
                 session.count += 1;
+                self.stats.record(match &session.driver {
+                    #[cfg(test)]
+                    Backend::Reference => None,
+                    Backend::Cuda(d) => Some(d.last_ms),
+                    Backend::OpenCl(_) => None,
+                });
                 Some(product)
             }
             Err(e) => {
@@ -235,6 +276,8 @@ impl Accelerator {
             println!("CPU alone was {:.2}x as fast in this run.", 1.0 / speed);
         }
         println!("Times exclude startup, GPU calibration and file I/O.");
+        drop(state);
+        self.report(ui);
         Ok(())
     }
 
@@ -249,6 +292,14 @@ impl Accelerator {
     pub fn report(&self, ui: &Progress) {
         if let Ok(session) = self.session.lock() {
             ui.note(&format!("{} products completed on NVIDIA", session.count));
+            if session.count == 0 {
+                ui.note("No eligible computation ran on the GPU. Device self-tests are excluded.");
+            } else if matches!(&session.driver, Backend::Cuda(_)) {
+                ui.note(&format!(
+                    "{:.3} ms CUDA event time for transforms. Excludes self-tests and transfers.",
+                    self.stats.cuda_ms()
+                ));
+            }
             if let Some(reason) = &session.failure {
                 ui.note(&format!("GPU disabled. Retried on CPU ({reason})."));
             }
@@ -258,7 +309,14 @@ impl Accelerator {
 
 pub fn multiply(device: Option<&Accelerator>, a: &Natural, b: &Natural) -> Natural {
     device
-        .and_then(|gpu| gpu.attempt(a, b))
+        .and_then(|gpu| gpu.attempt(a, b, false))
+        .unwrap_or_else(|| a * b)
+}
+
+// Include at least the actual numerator product for tiny explicit jobs.
+pub fn scale(device: Option<&Accelerator>, a: &Natural, b: &Natural) -> Natural {
+    device
+        .and_then(|gpu| gpu.attempt(a, b, true))
         .unwrap_or_else(|| a * b)
 }
 
@@ -525,6 +583,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "ten million places through the wide path with CPU products"]
+    fn wide_path_ten_million_mpfr() {
+        use sha2::{Digest, Sha256};
+        let device = Accelerator::calibrate(Backend::Reference, Mode::Cuda)
+            .unwrap().0.unwrap();
+        let ui = Progress::new(false);
+        let result = calculate_with(Formula::Chudnovsky, 10_000_000, &ui, Some(&device)).unwrap();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(result.as_bytes())),
+            "000ef6ea6a6996252017f7a7698d386bfb5fe9539493c7667cc99a6d6e96b6f1"
+        );
+        assert!(device.session.lock().unwrap().count > 119);
+    }
+
+    #[test]
     fn opencl_end_to_end() {
         // The Linux CI job sets this to "cpu" for PoCL. Developers can
         // request "nvidia" to test the installed vendor GPU explicitly.
@@ -551,6 +624,10 @@ mod tests {
         let computed = calculate_with(Formula::Chudnovsky, 100_000, &ui, Some(&device)).unwrap();
         let reference = calculate(Formula::Ramanujan, 100_000, &ui).unwrap();
         assert_eq!(computed, reference);
+        let count = device.session.lock().unwrap().count;
+        let tiny = calculate_with(Formula::Chudnovsky, 12, &ui, Some(&device)).unwrap();
+        assert_eq!(tiny, "3.141592653589\n");
+        assert_eq!(device.session.lock().unwrap().count, count + 1);
         let state = device.session.lock().unwrap();
         assert!(state.failure.is_none(), "{:?}", state.failure);
         assert!(state.count > 0);

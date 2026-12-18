@@ -10,7 +10,7 @@ const HELP: &str = "\
 PiForge  |  Calculate and check the decimal digits of pi
 
   piforge                               Interactive mode
-  piforge DIGITS [-o FILE | --stdout] [--verify] [--gpu | --cpu] [--threads N] [--quiet]
+  piforge DIGITS [-o FILE | --stdout] [--verify] [--cuda | --gpu | --cpu] [--threads N] [--quiet]
   piforge DIGITS [--start COUNT] [--prefix FILE] [--work-dir DIR] [--plan]
   piforge DIGITS --check FILE [--threads N] [--quiet]
   piforge DIGITS --benchmark [--threads N]
@@ -170,7 +170,7 @@ fn interactive() -> Result<Options, String> {
         Target::Save(path)
     };
     if !check {
-        let choice = ask("Compute device [Enter = auto, 1 = RTX 5080 CUDA, 2 = CPU]: ")?;
+        let choice = ask("Compute device [Enter = auto, 1 = RTX 5080 CUDA priority, 2 = CPU]: ")?;
         match choice.trim() {
             "" | "0" => {}
             "1" => {

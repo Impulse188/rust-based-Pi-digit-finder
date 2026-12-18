@@ -7,6 +7,7 @@ mod cuda;
 mod range;
 #[allow(unsafe_code)]
 mod swap;
+mod wide;
 mod workspace;
 
 // NVIDIA Optimus high-performance preference. Compute selection also checks

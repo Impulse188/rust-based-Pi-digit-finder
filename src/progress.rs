@@ -3,10 +3,35 @@
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[derive(Default)]
+pub struct DeviceStats {
+    products: AtomicU64,
+    nanos: AtomicU64,
+}
+
+impl DeviceStats {
+    pub fn record(&self, cuda_ms: Option<f32>) {
+        if let Some(ms) = cuda_ms {
+            self.nanos.fetch_add((ms as f64 * 1e6) as u64, Relaxed);
+        }
+        self.products.fetch_add(1, Relaxed);
+    }
+
+    fn snapshot(&self) -> (u64, u64) {
+        (self.products.load(Relaxed), self.nanos.load(Relaxed))
+    }
+
+    pub fn cuda_ms(&self) -> f64 {
+        self.nanos.load(Relaxed) as f64 / 1e6
+    }
+}
+
 pub struct Progress {
+    device: OnceLock<Arc<DeviceStats>>,
     start: Instant,
     enabled: bool,
     terminal: bool,
@@ -16,9 +41,30 @@ impl Progress {
     pub fn new(enabled: bool) -> Self {
         Self {
             start: Instant::now(),
+            device: OnceLock::new(),
             enabled,
             terminal: enabled && io::stderr().is_terminal(),
         }
+    }
+
+    pub fn track(&self, device: Arc<DeviceStats>) {
+        let _ = self.device.set(device);
+    }
+
+    fn snapshot(&self) -> (u64, u64) {
+        self.device.get().map_or((0, 0), |s| s.snapshot())
+    }
+
+    fn activity(&self, before: (u64, u64)) -> String {
+        let (n, ns) = self.snapshot();
+        if n <= before.0 {
+            return String::new();
+        }
+        let mut msg = format!("GPU {} products", n - before.0);
+        if ns > before.1 {
+            msg.push_str(&format!("  CUDA {:.2} ms", (ns - before.1) as f64 / 1e6));
+        }
+        msg
     }
 
     pub fn elapsed(&self) -> f64 {
@@ -33,9 +79,15 @@ impl Progress {
 
     pub fn stage<T>(&self, label: &str, total: u64, work: impl FnOnce(&AtomicU64) -> T) -> T {
         let done = AtomicU64::new(0);
+        let before = self.snapshot();
         if !self.terminal {
             self.note(label);
-            return work(&done);
+            let result = work(&done);
+            let extra = self.activity(before);
+            if !extra.is_empty() {
+                self.note(&extra);
+            }
+            return result;
         }
         thread::scope(|scope| {
             let (stop, recv) = mpsc::channel::<()>();
@@ -52,8 +104,9 @@ impl Progress {
                     };
                     let _ = write!(
                         io::stderr(),
-                        "\r{:>8.2}s  {label}  {status}",
-                        self.elapsed()
+                        "\r{:>8.2}s  {label}  {status}  {}",
+                        self.elapsed(),
+                        self.activity(before)
                     );
                     match recv.recv_timeout(Duration::from_millis(125)) {
                         Err(RecvTimeoutError::Timeout) => tick += 1,
@@ -66,7 +119,7 @@ impl Progress {
                 } else {
                     "[====================] 100%"
                 };
-                let _ = writeln!(io::stderr(), "{suffix} ");
+                let _ = writeln!(io::stderr(), "{suffix}  {}  ", self.activity(before));
             });
             let result = work(&done);
             let _ = stop.send(());
