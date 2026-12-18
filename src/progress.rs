@@ -7,6 +7,17 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+fn elapsed_label(time: Duration) -> String {
+    let ns = time.subsec_nanos();
+    match time.as_secs() {
+        0 if ns < 1_000 => format!("{ns}ns"),
+        0 if ns < 1_000_000 => format!("{}.{:03}µs", ns / 1_000, ns % 1_000),
+        0 => format!("{}.{:03}ms", ns / 1_000_000, ns / 1_000 % 1_000),
+        secs @ 1..=59 => format!("{secs}.{:03}s", time.subsec_millis()),
+        _ => format!("{:.2}s", time.as_secs_f64()),
+    }
+}
+
 #[derive(Default)]
 pub struct DeviceStats {
     products: AtomicU64,
@@ -70,17 +81,12 @@ impl Progress {
     }
 
     fn elapsed(&self) -> String {
-        let elapsed = self.start.elapsed();
-        if elapsed.as_secs() < 60 {
-            format!("{}.{:03}", elapsed.as_secs(), elapsed.subsec_millis())
-        } else {
-            format!("{:.2}", elapsed.as_secs_f64())
-        }
+        elapsed_label(self.start.elapsed())
     }
 
     pub fn note(&self, message: &str) {
         if self.enabled {
-            let _ = writeln!(io::stderr(), "{:>8}s  {message}", self.elapsed());
+            let _ = writeln!(io::stderr(), "{:>10}  {message}", self.elapsed());
         }
     }
 
@@ -109,8 +115,15 @@ impl Progress {
         };
         self.event(code, "begin", 0, total);
         let counter = AtomicU64::new(0);
-        let result = if total == 0 {
-            work(&counter)
+        // Time only the stage body. Keep UI events, reporter thread setup
+        // and teardown, and separately scheduled I/O out of the measurement.
+        let run = || {
+            let start = Instant::now();
+            let result = work(&counter);
+            (result, start.elapsed())
+        };
+        let (result, duration) = if total == 0 {
+            run()
         } else {
             thread::scope(|scope| {
                 let (stop, recv) = mpsc::channel::<()>();
@@ -120,11 +133,15 @@ impl Progress {
                         self.event(code, "tick", done.load(Relaxed), total);
                     }
                 });
-                let output = work(&counter);
+                let output = run();
                 drop(stop);
                 output
             })
         };
+        if matches!(code, "series" | "merge" | "audit" | "root" | "divide" | "decimal") {
+            let ns = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+            self.event("timing", "end", ns, 0);
+        }
         self.event(code, "end", counter.load(Relaxed), total);
         result
     }
@@ -159,7 +176,7 @@ impl Progress {
                     };
                     let _ = write!(
                         io::stderr(),
-                        "\r{:>8}s  {label}  {status}  {}",
+                        "\r{:>10}  {label}  {status}  {}",
                         self.elapsed(),
                         self.activity(before)
                     );
@@ -168,7 +185,7 @@ impl Progress {
                         _ => break,
                     }
                 }
-                let _ = write!(io::stderr(), "\r{:>8}s  {label}  ", self.elapsed());
+                let _ = write!(io::stderr(), "\r{:>10}  {label}  ", self.elapsed());
                 let suffix = if total == 0 {
                     ""
                 } else {
@@ -180,5 +197,22 @@ impl Progress {
             let _ = stop.send(());
             result
         })
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn duration_units_follow_elapsed_time() {
+        for (ns, text) in [
+            (0, "0ns"), (999, "999ns"), (1_000, "1.000µs"),
+            (999_999, "999.999µs"), (1_000_000, "1.000ms"),
+            (999_999_999, "999.999ms"), (1_000_000_000, "1.000s"),
+            (59_999_999_999, "59.999s"), (60_000_000_000, "60.00s"),
+        ] {
+            assert_eq!(elapsed_label(Duration::from_nanos(ns)), text);
+        }
     }
 }

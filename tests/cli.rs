@@ -89,9 +89,7 @@ fn clean_stdout_progress_on_stderr() {
     let log = String::from_utf8_lossy(&result.stderr);
     assert!(log.contains("Chudnovsky"));
     let stamp = log.split_whitespace().next().unwrap().strip_suffix('s').unwrap();
-    let (_, fraction) = stamp.split_once('.').unwrap();
-    assert_eq!(fraction.len(), 3);
-    assert!(fraction.bytes().all(|digit| digit.is_ascii_digit()));
+    assert!(stamp.starts_with(|c: char| c.is_ascii_digit()));
     assert_eq!(success(result), b"3.141\n".to_vec());
 }
 
@@ -213,6 +211,11 @@ fn desktop_progress_separates_formatting_from_publication() {
     let out = run();
     let info = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{info}");
+    let times: Vec<u64> = info.lines()
+        .filter_map(|line| line.strip_prefix("@PF1\ttiming\tend\t"))
+        .map(|fields| fields.split('\t').next().unwrap().parse().unwrap())
+        .collect();
+    assert!(times.len() >= 10 && times.iter().sum::<u64>() > 0, "{info}");
     let mut records = info.lines().filter(|l| l.starts_with("@PF1\t"));
     for expected in ["series\tbegin", "decimal\tend\t100000\t100000", "computed\tend",
                      "second\tbegin", "decimal\tend\t100000\t100000", "write\tbegin",
