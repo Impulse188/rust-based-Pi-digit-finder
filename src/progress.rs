@@ -35,6 +35,7 @@ pub struct Progress {
     start: Instant,
     enabled: bool,
     terminal: bool,
+    desktop: bool,
 }
 
 impl Progress {
@@ -44,6 +45,7 @@ impl Progress {
             device: OnceLock::new(),
             enabled,
             terminal: enabled && io::stderr().is_terminal(),
+            desktop: enabled && std::env::var("PIFORGE_DESKTOP").as_deref() == Ok("1"),
         }
     }
 
@@ -77,7 +79,55 @@ impl Progress {
         }
     }
 
+    // Only the desktop launcher opts into these stable, tab-delimited records.
+    // Numeric counters never depend on the user's regional number format.
+    pub fn event(&self, stage: &str, state: &str, done: u64, total: u64) {
+        if self.desktop {
+            let (products, nanos) = self.snapshot();
+            let _ = writeln!(io::stderr(), "@PF1\t{stage}\t{state}\t{done}\t{total}\t{products}\t{nanos}");
+        }
+    }
+
+    fn desktop_stage<T>(&self, label: &str, total: u64, work: impl FnOnce(&AtomicU64) -> T) -> T {
+        let code = match label {
+            "Test dedicated NVIDIA device" => "device",
+            "Read and verify checkpoint" => "load",
+            "Combine saved prefix and new terms" => "merge",
+            "Recheck saved series" | "Audit binary splitting" => "audit",
+            "Commit verified checkpoint" => "checkpoint",
+            "Reduce ratio and compute square root" => "root",
+            "Scale, divide and verify" => "divide",
+            "Convert and certify digits" => "decimal",
+            "Write and read back every byte" => "write",
+            _ if label.starts_with("Chudnovsky") || label.starts_with("Ramanujan") => "series",
+            _ => "other",
+        };
+        self.event(code, "begin", 0, total);
+        let counter = AtomicU64::new(0);
+        let result = if total == 0 {
+            work(&counter)
+        } else {
+            thread::scope(|scope| {
+                let (stop, recv) = mpsc::channel::<()>();
+                let done = &counter;
+                scope.spawn(move || {
+                    while let Err(RecvTimeoutError::Timeout) = recv.recv_timeout(Duration::from_millis(125)) {
+                        self.event(code, "tick", done.load(Relaxed), total);
+                    }
+                });
+                let output = work(&counter);
+                drop(stop);
+                output
+            })
+        };
+        self.event(code, "end", counter.load(Relaxed), total);
+        result
+    }
+
     pub fn stage<T>(&self, label: &str, total: u64, work: impl FnOnce(&AtomicU64) -> T) -> T {
+        if self.desktop {
+            return self.desktop_stage(label, total, work);
+        }
         let done = AtomicU64::new(0);
         let before = self.snapshot();
         if !self.terminal {

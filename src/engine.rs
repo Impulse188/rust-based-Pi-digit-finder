@@ -418,10 +418,10 @@ fn pass(
     let Some((y, digest)) = division else {
         return Ok(None);
     };
-    ui.stage("Convert and certify digits", 0, |_| {
+    ui.stage("Convert and certify digits", places, |done| {
         let columns = width as usize + usize::from(!slice);
         let mut raw = if fast.is_some() && width >= wide::MIN_DIGITS {
-            wide::decimal(y, columns, fast)?
+            wide::decimal(y, columns, fast, done, guard as usize, places as usize)?
         } else if slice {
             // Rust formatting widths have a smaller range than our digit counts.
             let mut digits = y.to_string();
@@ -433,6 +433,7 @@ fn pass(
         } else {
             y.to_string()
         };
+        done.store(places, Relaxed);
         let end = places as usize + usize::from(!slice);
         if raw.len() != end + guard as usize || (!slice && !raw.starts_with('3')) {
             return Err("unexpected result length or integer part".into());

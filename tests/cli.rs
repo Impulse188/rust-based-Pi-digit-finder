@@ -198,3 +198,23 @@ fn large_cpu_range_with_leading_zero() {
     assert_eq!(range[0], b'0');
     assert_eq!(&range[..], &full[33..]);
 }
+
+#[test]
+fn desktop_progress_separates_formatting_from_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = || pi().env("PIFORGE_DESKTOP", "1")
+        .args(["100k", "--cpu", "--verify", "--work-dir", "data", "--start", "31", "-o", "digits.txt"])
+        .current_dir(dir.path()).output().unwrap();
+    let out = run();
+    let info = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{info}");
+    let mut records = info.lines().filter(|l| l.starts_with("@PF1\t"));
+    for expected in ["series\tbegin", "decimal\tend\t100000\t100000", "computed\tend",
+                     "second\tbegin", "decimal\tend\t100000\t100000", "write\tbegin",
+                     "published\tend\t100000\t100000"] {
+        assert!(records.any(|l| l.starts_with(&format!("@PF1\t{expected}"))), "{expected}: {info}");
+    }
+    let refused = run();
+    assert!(!refused.status.success());
+    assert!(!String::from_utf8_lossy(&refused.stderr).contains("published"));
+}

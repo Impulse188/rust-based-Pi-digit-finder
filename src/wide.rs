@@ -4,6 +4,8 @@ use crate::gpu::{self, Accelerator};
 use malachite_base::num::arithmetic::traits::SqrtRem;
 use malachite_nz::natural::Natural;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 type Device<'a> = Option<&'a Accelerator>;
 const BASE_BITS: u64 = 131_072;
 const LEAF_DIGITS: usize = 98_304;
@@ -139,26 +141,45 @@ pub fn divide(x: Natural, d: Natural, gpu: Device<'_>) -> Result<(Natural, Natur
 
 // Reuse each power of ten and its reciprocal throughout a level. Leaves
 // convert independently on the CPU and write to disjoint output slices.
+struct DecimalCount<'a> {
+    done: &'a AtomicU64,
+    first: usize,
+    end: usize,
+}
+
 fn emit(
     x: Natural,
     out: &mut [u8],
     tree: &[Divider],
+    count: &DecimalCount<'_>,
+    pos: usize,
     gpu: Device<'_>,
 ) -> Result<(), String> {
     let Some((level, rest)) = tree.split_last() else {
         let digits = x.to_string();
         let offset = out.len().checked_sub(digits.len()).ok_or("decimal block overflow")?;
         out[offset..].copy_from_slice(digits.as_bytes());
+        // Sibling blocks can finish out of order. Count just the requested
+        // fractional positions, excluding padding, integer part and guards.
+        let n = (pos + out.len()).min(count.end).saturating_sub(pos.max(count.first));
+        count.done.fetch_add(n as u64, Ordering::Relaxed);
         return Ok(());
     };
     let (q, r) = level.split(x, gpu)?;
     let (hi, lo) = out.split_at_mut(out.len() / 2);
-    let (a, b) = rayon::join(|| emit(q, hi, rest, gpu), || emit(r, lo, rest, gpu));
+    let mid = pos + hi.len();
+    let (a, b) = rayon::join(
+        || emit(q, hi, rest, count, pos, gpu),
+        || emit(r, lo, rest, count, mid, gpu),
+    );
     a?;
     b
 }
 
-pub fn decimal(x: Natural, width: usize, gpu: Device<'_>) -> Result<String, String> {
+pub fn decimal(
+    x: Natural, width: usize, gpu: Device<'_>, done: &AtomicU64,
+    guard: usize, places: usize,
+) -> Result<String, String> {
     let leaves = width.div_ceil(LEAF_DIGITS).next_power_of_two();
     let leaf = width.div_ceil(leaves);
     let mut tree: Vec<Divider> = Vec::with_capacity(leaves.ilog2() as usize);
@@ -170,7 +191,12 @@ pub fn decimal(x: Natural, width: usize, gpu: Device<'_>) -> Result<String, Stri
         tree.push(Divider::new(p, gpu)?);
     }
     let mut buf = vec![b'0'; leaf * leaves];
-    emit(x, &mut buf, &tree, gpu)?;
+    let end = buf.len() - guard;
+    let count = DecimalCount { done, first: end - places, end };
+    emit(x, &mut buf, &tree, &count, 0, gpu)?;
+    if done.load(Ordering::Relaxed) != places as u64 {
+        return Err("decimal block count mismatch".into());
+    }
     let pad = buf.len() - width;
     if buf[..pad].iter().any(|&b| b != b'0') {
         return Err("nonzero decimal padding".into());
@@ -213,7 +239,9 @@ mod tests {
         let width = 400_003usize;
         let x = Natural::from(10u8).pow(300_001u64) + Natural::from(123u8);
         let expected = "0".repeat(width - 300_002) + "1" + &"0".repeat(299_998) + "123";
-        assert_eq!(decimal(x, width, None).unwrap(), expected);
-        assert!(decimal(Natural::from(100u8), 2, None).is_err());
+        let done = AtomicU64::new(0);
+        assert_eq!(decimal(x, width, None, &done, 16, width - 17).unwrap(), expected);
+        assert_eq!(done.load(Ordering::Relaxed), (width - 17) as u64);
+        assert!(decimal(Natural::from(100u8), 2, None, &AtomicU64::new(0), 0, 2).is_err());
     }
 }

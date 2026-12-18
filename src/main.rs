@@ -123,7 +123,9 @@ fn run(options: Options) -> Result<(), String> {
         }
     }
     ui.note("Arithmetic and decimal checks passed.");
+    ui.event("computed", "end", digits, digits);
     if verify {
+        ui.event("second", "begin", 0, digits);
         let independent = engine::Job {
             skip: start,
             prefix: None,
@@ -166,6 +168,7 @@ fn run(options: Options) -> Result<(), String> {
             ui.stage("Write and read back every byte", 0, |_| {
                 files::save(&path, &text)
             })?;
+            ui.event("published", "end", digits, digits);
             if !quiet {
                 let value = text.trim_end();
                 if value.len() <= 102 {

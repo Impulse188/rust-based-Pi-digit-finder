@@ -1,10 +1,11 @@
-name: PiForge 2.1 Windows
+name: PiForge 3 Windows
 on:
   workflow_dispatch:
   push:
     branches: [main, v2]
     paths:
       - 'src/**'
+      - 'desktop/**'
       - 'tests/**'
       - 'reference/**'
       - 'Cargo.*'
@@ -24,6 +25,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Restore checked engine for desktop-only changes
+        id: engine
+        uses: actions/cache@v4
+        with:
+          path: target/release/piforge.exe
+          key: windows-release-v3-${{ hashFiles('src/**', 'Cargo.*', 'reference/**', 'build.rs', 'tests/**') }}
       - name: Select stable Rust
         shell: pwsh
         run: |
@@ -31,8 +38,10 @@ jobs:
           rustc -Vv
           cargo -V
       - name: Test both formulas and the ten-million-place conversion
+        if: steps.engine.outputs.cache-hit != 'true'
         run: cargo test --locked --release -- --include-ignored
       - name: Build optimized Windows executable
+        if: steps.engine.outputs.cache-hit != 'true'
         run: cargo build --release --locked
       - name: Verify the release executable against MPFR
         shell: pwsh
@@ -50,7 +59,7 @@ jobs:
           (Get-FileHash -Algorithm SHA256 dist/piforge.exe).Hash
       - uses: actions/upload-artifact@v6
         with:
-          name: PiForge-2.1-Windows-x64
+          name: PiForge-3-Windows-x64
           path: dist/
           if-no-files-found: error
 
