@@ -253,14 +253,17 @@ dependencies = [
 
 [[package]]
 name = "piforge"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
+ "libc",
+ "libloading",
  "malachite-base",
  "malachite-nz",
  "opencl3",
  "rayon",
  "sha2",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]

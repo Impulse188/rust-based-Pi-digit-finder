@@ -1,6 +1,7 @@
 // Native CUDA entry points for the same exact integer NTT used by OpenCL.
 // ntt.cl is compiled as inlined device functions. Local selects block-relative
 // indexing for the fused stages in shared memory.
+typedef unsigned int uint;
 typedef unsigned long long Word;
 static_assert(sizeof(Word) == 8 && sizeof(uint2) == 8 && sizeof(uint4) == 16, "unexpected CUDA ABI");
 
