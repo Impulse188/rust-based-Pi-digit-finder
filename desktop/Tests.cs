@@ -62,7 +62,8 @@ namespace PiForge
             Check(psi.Arguments.Trim() == "--gpu-device opencl:0" &&
                 psi.EnvironmentVariables["PIFORGE_GPU_SIGNATURE"] == cards[2].Record, "Pin exact card for every batch");
             d.SetDevices(new List<DeviceChoice> { DeviceChoice.Parse("opencl:0\t16384 MiB\tIntel Arc A770") });
-            Check(d.Device == cards[2] && !d.B("Run").IsEnabled, "A replacement at the same ID cannot hijack the selection");
+            Check(d.Device == cards[2] && d.Picker.SelectedItem == cards[2], "Keep the missing model selected");
+            Check(!d.B("Run").IsEnabled, "Block a replacement model at the same ID");
             d.Picker.SelectedItem = DeviceChoice.Auto;
             Check(d.B("Run").IsEnabled, "Can switch away from a disconnected GPU");
             cards.Add(DeviceChoice.Parse("cuda:2\t12288 MiB\tNVIDIA GeForce RTX 4070"));

@@ -265,6 +265,10 @@ namespace PiForge
             }
             Picker.ItemsSource = items;
             Picker.SelectedItem = same;
+            // WPF can keep the same object selected through ItemsSource
+            // replacement, so a selection change alone cannot update Run.
+            PickDevice(same);
+            Refresh();
         }
 
         void PickDevice(DeviceChoice choice)
@@ -410,7 +414,7 @@ namespace PiForge
 
         internal async Task Calculate()
         {
-            if (Running || Loading) return;
+            if (Running || Loading || Device == unavailable) return;
             cancel = new CancellationTokenSource();
             var token = cancel.Token;
             Running = true;

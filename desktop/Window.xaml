@@ -170,8 +170,8 @@
                                                     </ControlTemplate>
                                                 </ToggleButton.Template>
                                             </ToggleButton>
-                                            <DockPanel Margin="12,0" IsHitTestVisible="False">
-                                                <TextBlock DockPanel.Dock="Right" Text="&#xE70D;" Foreground="{StaticResource Accent}" FontFamily="Segoe MDL2 Assets" Margin="7,0,0,0" FontSize="12"/>
+                                            <DockPanel Margin="12,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                                                <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" Text="&#xE70D;" Foreground="{StaticResource Accent}" FontFamily="Segoe MDL2 Assets" Margin="7,0,0,0" FontSize="12"/>
                                                 <TextBlock Text="{Binding SelectedItem.Label,RelativeSource={RelativeSource TemplatedParent}}" Foreground="{StaticResource Accent}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
                                             </DockPanel>
                                             <Popup Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" IsOpen="{TemplateBinding IsDropDownOpen}" Focusable="False">
