@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,9 +20,13 @@ namespace PiForge
         }
         static void Snapshot(Desktop d, string path)
         {
-            d.Window.UpdateLayout();
-            var frame = new RenderTargetBitmap((int)d.Window.ActualWidth, (int)d.Window.ActualHeight, 96, 96, PixelFormats.Pbgra32);
-            frame.Render(d.Window);
+            SnapshotView(d.Window, path);
+        }
+        static void SnapshotView(FrameworkElement element, string path)
+        {
+            element.UpdateLayout();
+            var frame = new RenderTargetBitmap((int)element.ActualWidth, (int)element.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+            frame.Render(element);
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(frame));
             using (var f = File.Create(path)) encoder.Save(f);
@@ -33,7 +39,38 @@ namespace PiForge
             d.Window.Height = 808;
             d.Root = Path.Combine(root, "PiForge");
             d.Refresh();
+            await d.Scan();
+            Check(d.Device == DeviceChoice.Auto && d.Picker.Items.Contains(DeviceChoice.Cpu)
+                && !d.T("Backend").Text.Contains("failed"), "Real engine scan and CPU fallback");
+            var cards = new List<DeviceChoice> {
+                DeviceChoice.Parse("cuda:0\t16384 MiB\tNVIDIA GeForce RTX 5080 Laptop GPU"),
+                DeviceChoice.Parse("cuda:1\t12288 MiB\tNVIDIA GeForce RTX 4070"),
+                DeviceChoice.Parse("opencl:0\t24576 MiB\tAMD Radeon RX 7900 XTX"),
+                DeviceChoice.Parse("opencl:1\t16384 MiB\tIntel Arc A770")
+            };
+            d.SetDevices(cards);
             Snapshot(d, Path.Combine(previews,"ready.png"));
+            d.Picker.SelectedIndex = 3;
+            d.Picker.IsDropDownOpen = true;
+            await Task.Delay(150);
+            var popup = (System.Windows.Controls.Primitives.Popup)d.Picker.Template.FindName("PART_Popup", d.Picker);
+            Check(popup.IsOpen && d.Picker.Items.Count == 6, "Models from CUDA and OpenCL appear together");
+            SnapshotView((FrameworkElement)popup.Child, Path.Combine(previews,"devices.png"));
+            d.Picker.IsDropDownOpen = false;
+            var psi = new ProcessStartInfo { UseShellExecute = false };
+            d.Device.Configure(psi);
+            Check(psi.Arguments.Trim() == "--gpu-device opencl:0" &&
+                psi.EnvironmentVariables["PIFORGE_GPU_SIGNATURE"] == cards[2].Record, "Pin exact card for every batch");
+            d.SetDevices(new List<DeviceChoice> { DeviceChoice.Parse("opencl:0\t16384 MiB\tIntel Arc A770") });
+            Check(d.Device == cards[2] && !d.B("Run").IsEnabled, "A replacement at the same ID cannot hijack the selection");
+            d.Picker.SelectedItem = DeviceChoice.Auto;
+            Check(d.B("Run").IsEnabled, "Can switch away from a disconnected GPU");
+            cards.Add(DeviceChoice.Parse("cuda:2\t12288 MiB\tNVIDIA GeForce RTX 4070"));
+            d.SetDevices(cards);
+            d.Picker.SelectedIndex = 5;
+            d.SetDevices(cards);
+            Check(d.Device.Id == "cuda:2" && d.Device.Label != cards[1].Label, "Refresh distinguishes identical model names");
+            d.Picker.SelectedIndex = 1;
             Check(Session.Parse("3.14T", false) == 3140000000000, "Exact large offset");
             Check(Session.Parse("1B", false) == 1000000000, "Billion shortcut");
             d.Box("Amount").Text = "1.1";
@@ -71,7 +108,7 @@ namespace PiForge
             d.Meter = null;
             d.Box("Amount").Text = "31";
             d.Box("Offset").Text = "0";
-            d.B("Cpu").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            d.Picker.SelectedItem = DeviceChoice.Cpu;
             d.C("Verify").IsChecked = true;
             var watch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
             watch.Tick += delegate {
@@ -105,16 +142,16 @@ namespace PiForge
             Check(caught, "Changed output blocks resume");
             using (var other = Session.Create(root,100,31,true)) {
                 bool signal = false;
-                other.Run(2, first, line => {
+                other.Run(DeviceChoice.Cpu, first, line => {
                     if (line.StartsWith("@PF1\tdecimal\tend\t100\t100\t")) signal = true;
                 }, CancellationToken.None);
                 Check(signal && File.ReadAllText(other.Last) == known.Substring(33,100)+"\n", "Prefix input and measured decimal count");
                 bool aborted = false;
-                try { other.Run(2, null, line => {}, new CancellationToken(true)); }
+                try { other.Run(DeviceChoice.Cpu, null, line => {}, new CancellationToken(true)); }
                 catch (OperationCanceledException) { aborted = true; }
                 Check(aborted && other.Batches == 1, "Cancelled run leaves saved total unchanged");
                 File.WriteAllText(other.FileAt(other.Next), "existing");
-                try { other.Run(2, null, line => {}, CancellationToken.None); } catch (IOException) {}
+                try { other.Run(DeviceChoice.Cpu, null, line => {}, CancellationToken.None); } catch (IOException) {}
                 Check(other.Batches == 1 && File.ReadAllText(other.FileAt(other.Next))=="existing", "No overwrite or false progress");
             }
         }
@@ -126,7 +163,7 @@ namespace PiForge
             Directory.CreateDirectory(temp);
             try {
                 var app = new Application();
-                var d = new Desktop();
+                var d = new Desktop(false);
                 d.ErrorHandler = error => { throw new Exception("Unexpected app error", error); };
                 d.Window.ContentRendered += async delegate {
                     try {

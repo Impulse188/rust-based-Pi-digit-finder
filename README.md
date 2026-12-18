@@ -1,21 +1,21 @@
-# PiForge Desktop 3.0
+# PiForge Desktop 3.1
 
-Calculate π to a chosen number of decimal places with parallel CPU workers and optional NVIDIA acceleration. PiForge uses Chudnovsky binary splitting, exact integer arithmetic and an optional second calculation with Ramanujan's formula.
+Calculate π to a chosen number of decimal places with parallel CPU workers and optional CUDA or OpenCL acceleration. PiForge uses Chudnovsky binary splitting, exact integer arithmetic and an optional second calculation with Ramanujan's formula.
 
 **Try 1m** for a million decimal places. The leading 3 doesn't count. The program truncates the expansion, so three places give `3.141`.
 
 ## Run on Windows
 
-1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-3-Windows-x64** under **Artifacts**.
+1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-3.1-Windows-x64** under **Artifacts**.
 2. Extract all files and open **PiForge Desktop.exe**. Keep **piforge.exe** beside it. The Windows app launches the Rust engine in the background.
 3. Choose **Digits per batch**. For example, enter `10M` to calculate ten million decimal places. Leave **Start after** at zero for a new expansion, enter a position like `1B`, or choose **Use file** for a decimal prefix. The latter checks the supplied digits in the first batch. A text file alone cannot skip series work.
-4. Choose **Auto**, **RTX 5080** or **CPU**. Select **Extra verification** to check each batch using a second formula. Choose the parent folder under **Save location** and click **Start calculation**.
+4. Under **Compute device**, choose **Auto**, a detected GPU or **CPU only**. Select **Extra verification** to check each batch using a second formula. Choose the parent folder under **Save location** and click **Start calculation**.
 
 ### Read progress
 
 The large number, progress bar and graph estimate work for the current batch. The graph uses elapsed time on the horizontal axis. PiForge uses measured series work, stage boundaries and the previous batch duration to estimate remaining time. During long operations that lack a work counter it interpolates within that stage. Slow disks, verification and changes of precision can affect the ETA. A continuous session has no scheduled end, so the ETA always refers to the current batch.
 
-**Converted** counts fractional decimal positions formatted for the current batch. It can stay at zero until the final calculation stages. The parallel converter counts finished blocks even if they finish out of order. The single-step converter reports all positions together. **Total saved** counts only the files published in this session after verification. The initial preview is a static reference. Subsequent previews show up to 100 digits from the latest saved file. CUDA runs report their device, completed products and event time along the bottom.
+**Converted** counts fractional decimal positions formatted for the current batch. It can stay at zero until the final calculation stages. The parallel converter counts finished blocks even if they finish out of order. The single-step converter reports all positions together. **Total saved** counts only the files published in this session after verification. The initial preview is a static reference. Subsequent previews show up to 100 digits from the latest saved file. GPU runs report the active device and completed products along the bottom. CUDA also reports event time.
 
 ### Continue a calculation
 
@@ -41,37 +41,39 @@ On Linux and macOS, use `./piforge` in place of `.\piforge.exe`. Run without arg
 
 The progress bar reports completed series work, weighted by the sizes of the merges. Other stages display the elapsed time and a spinner. Redirected logs show stage changes. Progress goes to standard error. `--stdout` writes the complete result to standard output. Use `-o` for a file with byte-exact formatting, especially with older PowerShell versions.
 
-## RTX 5080 and CPU scheduling
+## Choosing a GPU
 
-Use this PowerShell command to require native CUDA on your 5080 and compare results and time with the CPU. The benchmark fails if no product reached the device. It excludes startup, calibration and disk output.
+Open **Compute device** to see the graphics cards detected by the Rust engine. Each entry shows the driver’s model name, backend, device number and reported memory. Use **Refresh** after a hardware or driver change. A single NVIDIA card can have both CUDA and OpenCL entries. PiForge uses one GPU per run alongside CPU workers.
+
+- **CUDA** loads the NVIDIA driver and embedded PTX at runtime. PiForge looks for dedicated cards with CUDA compute capability 7.5 or newer. The Windows worker also exports the Optimus high-performance preference.
+- **OpenCL** can use compatible dedicated AMD Radeon, Intel Arc and NVIDIA cards. The driver must expose an available little-endian GPU with a compiler and separate device memory. PiForge skips devices reporting unified host memory. Update the vendor driver if a card is missing.
+- **Auto** uses the CPU below 100,000 decimal places. For larger calculations, it tries CUDA first, then OpenCL, starting with the largest reported memory in each group. It takes the first card whose exact test products match the CPU and whose test time is under 90% of the CPU time. It can fall back to CPU.
+- **Selecting a card** requires that entry to pass its arithmetic checks. PiForge checks the model and reported memory again when each batch starts. A failed check or required GPU error stops the batch. The device numbers come from the drivers and can change. Check the list again after hardware changes.
+
+### Command line
+
+Run these PowerShell commands from the extracted folder. The first lists devices. The second benchmarks an available card against the CPU. The third targets a specific device. Replace `opencl:0` with an ID from your list, such as `cuda:1`.
 
 ```powershell
-.\piforge.exe 1m --benchmark --cuda --gpu-name 5080
+.\piforge.exe --list-gpus
+.\piforge.exe 1m --benchmark --gpu
+.\piforge.exe 10m --benchmark --gpu-device opencl:0
 ```
 
-PiForge loads the NVIDIA driver and embedded PTX at runtime. It excludes integrated CUDA devices, prefers the RTX 5080, and uses available memory to break ties. OpenCL fallback selects only NVIDIA GPUs reporting separate device memory. The Windows build exports the Optimus high-performance preference. The console reports the chosen device, sample timings and accelerated product count.
+The benchmark compares the two results and fails if no product reached the device. It excludes startup, calibration and disk output. Use `--cuda` to require native CUDA, `--gpu` to allow either backend, `--gpu-name TEXT` to require a matching model, or `--cpu` to skip GPU probing. A manually selected GPU queues eligible multiplications. Auto can keep busy workers multiplying on the CPU.
 
-- **Automatic** mode probes at 100,000 places and above. It measures exact products on the CPU and GPU, checks the results, and enables acceleration when a tested GPU product takes less than 90% of CPU time. It can stay on the CPU.
-- **`--cuda --gpu-name 5080`** requires a dedicated matching NVIDIA device and the native CUDA driver. A failed device test or driver error stops output. **`--gpu`** also permits NVIDIA OpenCL fallback. **`--cpu`** skips GPU probing.
-- **Option 1** sets `--cuda --gpu-name 5080`. The startup line confirms the name filter. Eligible multiplications wait for the device if another worker is using it. Auto keeps other workers computing on the CPU. Compare elapsed times on your machine since queueing for a GPU can slow some workloads.
 - A 24-thread machine uses the available logical processors by default. `--threads 8` limits CPU workers. CPU work includes small products, audits, the final formatting of decimal blocks and the independent Ramanujan check. In explicit GPU mode the final numerator product runs on the GPU even for tiny jobs if it fits.
 - When acceleration is enabled, jobs from about 100,000 places that fit the device transform limit can use GPU products for the square root, division and parallel decimal conversion. The program checks exact remainders. If the requested precision exceeds the device capacity for these stages, PiForge retains the CPU algorithms for them and continues to offload eligible series products.
 
-### Check what the RTX 5080 did
+### Check GPU activity
 
-Run this in PowerShell to compare a ten-million-place CPU calculation and a GPU-assisted one. Neither run writes a digits file.
+Read the device name and the `products completed on` total. Each stage displays its own product count and CUDA event time when work reaches CUDA. These counts exclude startup tests. CUDA events measure elapsed time on the compute stream between the start of unpacking and the end of reconstruction. They exclude the input and output transfers and the CPU carry checks. They can include scheduling gaps. The timing is in milliseconds, separate from overall elapsed time and device-wide utilization.
 
-```powershell
-.\piforge.exe 10m --benchmark --cuda --gpu-name 5080
-```
-
-Read the device name and the `products completed on NVIDIA` total. Each stage displays its own product count and CUDA event time when work reaches CUDA. These counts exclude startup tests. CUDA events measure elapsed time on the compute stream between the start of unpacking and the end of reconstruction. They exclude the input and output transfers and the CPU carry checks. They can include scheduling gaps. The timing is in milliseconds, separate from overall elapsed time and device-wide utilization.
-
-In Windows Task Manager, open **Performance**, select the **NVIDIA GeForce RTX 5080 Laptop GPU**, and click a graph title to choose **CUDA** or **Compute** if available. Windows can display other GPU engines by default. Alternatively, run `nvidia-smi -lms 250` in a separate terminal and press Ctrl+C to stop it. Brief bursts can be hard to see on a sampled graph. An integrated graphics graph can show unrelated activity.
+In Windows Task Manager, open **Performance**, select your dedicated GPU, and click a graph title to choose **CUDA** or **Compute** if available. Windows can display other GPU engines by default. On NVIDIA systems, you can also run `nvidia-smi -lms 250` in a separate terminal and press Ctrl+C to stop it. Brief bursts can be hard to see on a sampled graph. An integrated graphics graph can show unrelated activity.
 
 See [Microsoft's Task Manager guide](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/), [NVIDIA system monitoring](https://docs.nvidia.com/deploy/nvidia-smi/index.html) and [CUDA events](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__EVENT.html).
 
-Use a recent NVIDIA driver. The binary requires no CUDA Toolkit. The [kernel workflow](.github/workflows/cuda.yml) rebuilds the PTX from the CUDA source with NVIDIA NVRTC and checks it with ptxas. For an actual hardware test from source, set `$env:PIFORGE_TEST_CUDA = '1'` and run `cargo test --release --bin piforge cuda::tests -- --nocapture`. CI also runs the OpenCL arithmetic through PoCL on a CPU. These checks do not measure performance on a physical NVIDIA card.
+For CUDA, use a recent NVIDIA driver. The binary requires no CUDA Toolkit. The [kernel workflow](.github/workflows/cuda.yml) rebuilds the PTX from the CUDA source with NVIDIA NVRTC and checks it with ptxas. For an actual hardware test from source, set `$env:PIFORGE_TEST_CUDA = '1'` and run `cargo test --release --bin piforge cuda::tests -- --nocapture`. CI also runs the OpenCL arithmetic through PoCL on a CPU. These checks do not measure performance on a physical NVIDIA card.
 
 ## Continue or extract a range
 

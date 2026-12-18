@@ -105,7 +105,7 @@
                           VerticalAlignment="Center" HorizontalAlignment="Center" Stretch="Uniform" Width="22" Height="19"/>
                 </Border>
                 <TextBlock Text="PiForge" FontSize="21" FontWeight="SemiBold" Margin="11,0,0,1"/>
-                <TextBlock Text="3.0" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
+                <TextBlock Text="3.1" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button Name="OpenSession" Style="{StaticResource bare}" ToolTip="Choose a session.piforge file">
                         <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8E5;" Margin="0,0,8,0"/><TextBlock Text="Open session"/></StackPanel>
@@ -147,15 +147,70 @@
                             <TextBox Name="Offset" Text="0" ToolTip="Skip this many digits after the decimal point"/>
                         </StackPanel>
                         <StackPanel Name="DeviceOptions" Margin="0,19,0,0">
-                            <TextBlock Text="Compute device" Margin="0,0,0,8"/>
-                            <Border Background="#0D131D" CornerRadius="9" Padding="4">
-                                <Grid Name="Devices">
-                                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="1.55*"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                                    <Button Name="Auto" Content="Auto" Padding="1,7"/>
-                                    <Button Name="Cuda" Content="RTX 5080" Grid.Column="1" Padding="1,7"/>
-                                    <Button Name="Cpu" Content="CPU" Grid.Column="2" Padding="1,7"/>
-                                </Grid>
-                            </Border>
+                            <DockPanel Margin="0,0,0,7">
+                                <Button DockPanel.Dock="Right" Name="Rescan" Style="{StaticResource bare}" Padding="4,0" Foreground="{StaticResource Accent}" ToolTip="Scan for dedicated GPUs">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72C;" FontSize="12" Margin="0,0,6,0"/>
+                                        <TextBlock Name="ScanText" Text="Refresh"/>
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock Text="Compute device"/>
+                            </DockPanel>
+                            <ComboBox Name="Devices" Height="39" Cursor="Hand" MaxDropDownHeight="330" AutomationProperties.Name="Compute device">
+                                <ComboBox.Template>
+                                    <ControlTemplate TargetType="ComboBox">
+                                        <Grid>
+                                            <ToggleButton Focusable="False" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                                <ToggleButton.Template>
+                                                    <ControlTemplate TargetType="ToggleButton">
+                                                        <Border Name="Box" Background="#162E31" CornerRadius="8" BorderThickness="1" BorderBrush="#28554E"/>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </ToggleButton.Template>
+                                            </ToggleButton>
+                                            <DockPanel Margin="12,0" IsHitTestVisible="False">
+                                                <TextBlock DockPanel.Dock="Right" Text="&#xE70D;" Foreground="{StaticResource Accent}" FontFamily="Segoe MDL2 Assets" Margin="7,0,0,0" FontSize="12"/>
+                                                <TextBlock Text="{Binding SelectedItem.Label,RelativeSource={RelativeSource TemplatedParent}}" Foreground="{StaticResource Accent}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                                            </DockPanel>
+                                            <Popup Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" IsOpen="{TemplateBinding IsDropDownOpen}" Focusable="False">
+                                                <Border Background="#192231" BorderBrush="#3B495E" BorderThickness="1" CornerRadius="10" Padding="5" Margin="0,4" Width="346">
+                                                    <ScrollViewer MaxHeight="322" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" CanContentScroll="False">
+                                                        <ItemsPresenter/>
+                                                    </ScrollViewer>
+                                                </Border>
+                                            </Popup>
+                                        </Grid>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.72"/></Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ComboBox.Template>
+                                <ComboBox.ItemContainerStyle>
+                                    <Style TargetType="ComboBoxItem">
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ComboBoxItem">
+                                                    <Border Name="Item" Background="Transparent" CornerRadius="6" Padding="10,8">
+                                                        <StackPanel>
+                                                            <TextBlock Name="Model" Foreground="#EFF5FF" FontSize="13" Text="{Binding Title}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                                                            <TextBlock Foreground="{StaticResource Muted}" FontSize="12" Text="{Binding Detail}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsSelected" Value="True">
+                                                            <Setter TargetName="Item" Property="Background" Value="#21413F"/>
+                                                            <Setter TargetName="Model" Property="Foreground" Value="{StaticResource Accent}"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="#303D51"/></Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ComboBox.ItemContainerStyle>
+                            </ComboBox>
                         </StackPanel>
                         <Border Name="Rule1" Height="1" Background="{StaticResource Edge}"/>
                         <CheckBox Name="Verify" Content="Extra verification" ToolTip="Recompute each batch using Ramanujan’s formula on the CPU"/>

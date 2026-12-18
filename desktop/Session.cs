@@ -153,7 +153,7 @@ namespace PiForge
         }
 
         internal static string Engine { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "piforge.exe"); } }
-        internal void Run(int device, string prefix, Action<string> report, CancellationToken token)
+        internal void Run(DeviceChoice device, string prefix, Action<string> report, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (Next > Max - Size) throw new InvalidOperationException("This batch would exceed the 10 trillion digit limit.");
@@ -163,14 +163,13 @@ namespace PiForge
             string file = "working-" + Guid.NewGuid().ToString("N") + ".part";
             string pending = Path.Combine(Folder, file);
             string args = Size + " --start " + Next + " --work-dir . -o " + file;
-            if (device == 1) args += " --cuda --gpu-name 5080";
-            if (device == 2) args += " --cpu";
             if (Verify) args += " --verify";
             if (prefix != null && Batches == 0) args += " --prefix \"" + prefix + "\"";
             var info = new ProcessStartInfo(Engine, args) {
                 WorkingDirectory = Folder, UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8
             };
+            device.Configure(info);
             info.EnvironmentVariables["PIFORGE_DESKTOP"] = "1";
             bool published = false;
             string last = "";

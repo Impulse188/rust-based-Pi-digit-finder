@@ -1,4 +1,4 @@
-PiForge Desktop 3.0  |  Windows x64
+PiForge Desktop 3.1  |  Windows x64
 
 Extract the entire ZIP, then open PiForge Desktop.exe.
 Keep piforge.exe in the same folder. It is the background Rust engine.
@@ -6,9 +6,17 @@ No terminal or separate CUDA Toolkit is needed for the desktop app.
 
 1. Enter a batch size (for example 10M). Leave Start after at 0 to start
    from the beginning, or choose Use file for an existing 3. prefix.
-2. Choose Auto, RTX 5080 for native CUDA, or CPU. Extra verification
-   repeats the calculation using a second formula.
+2. Under Compute device, choose Auto, a detected GPU, or CPU only.
+   Extra verification repeats the calculation using a second formula.
 3. Choose a save location and click Start calculation.
+
+Auto tests GPU speed for larger calculations and can stay on the CPU.
+For a specific card, click Refresh and choose its model. Each entry lists
+a backend, device number and reported memory. A card can appear twice.
+Try CUDA first for NVIDIA. OpenCL also supports compatible dedicated AMD,
+Intel and NVIDIA cards. Install the graphics vendor's driver if needed.
+PiForge uses one selected GPU at a time. Small operations still use the CPU.
+If a selected device fails its checks, choose another device or Auto.
 
 The large count and graph estimate batch progress. Converted counts decimal
 positions formatted so far. Total saved counts checked digits across batches.

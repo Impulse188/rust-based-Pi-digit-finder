@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -40,7 +41,12 @@ namespace PiForge
         internal readonly Window Window;
         internal Session Data;
         internal Meter Meter;
-        internal int Device;
+        internal DeviceChoice Device = DeviceChoice.Auto;
+        internal ComboBox Picker { get { return U<ComboBox>("Devices"); } }
+        bool scanning;
+        DeviceChoice unavailable;
+        int gpuEntries;
+        string scanError;
         internal string Root, Prefix;
         internal bool Running, Loading;
         readonly Stopwatch clock = new Stopwatch();
@@ -68,7 +74,7 @@ namespace PiForge
         internal TextBlock T(string n) { return U<TextBlock>(n); }
         static string N(long n) { return n.ToString("N0", En); }
 
-        internal Desktop()
+        internal Desktop(bool scanDevices = true)
         {
             var asm = typeof(Desktop).Assembly;
             using (var stream = asm.GetManifestResourceStream("PiForge.UI")) Window = (Window)XamlReader.Load(stream);
@@ -139,9 +145,13 @@ namespace PiForge
             C("Verify").Click += delegate { Refresh(); };
             C("Continuous").Checked += delegate { Hint(); };
             C("Continuous").Unchecked += delegate { Hint(); };
-            B("Auto").Click += delegate { PickDevice(0); };
-            B("Cuda").Click += delegate { PickDevice(1); };
-            B("Cpu").Click += delegate { PickDevice(2); };
+            Picker.SelectionChanged += delegate {
+                var choice = Picker.SelectedItem as DeviceChoice;
+                if (choice != null) { PickDevice(choice); Refresh(); }
+            };
+            SetDevices(new List<DeviceChoice>());
+            B("Rescan").Click += async delegate { await Scan(); };
+            if (scanDevices) Window.Loaded += async delegate { await Scan(); };
             U<Canvas>("Plot").SizeChanged += delegate { Draw(); };
             U<Border>("TrackBar").SizeChanged += delegate { Render(); };
             timer.Interval = TimeSpan.FromMilliseconds(150);
@@ -217,18 +227,60 @@ namespace PiForge
             Refresh();
         }
 
-        void PickDevice(int n)
+        internal async Task Scan()
         {
-            if (Device != n) { previous = previousEnd = 0; }
-            Device = n;
-            int i = 0;
-            foreach (Button btn in U<Panel>("Devices").Children) {
-                bool on = i++ == Device;
-                btn.Background = on ? ColorOf("#25403F") : Brushes.Transparent;
-                btn.Foreground = on ? Mint : Muted;
+            if (scanning || Running || Loading) return;
+            scanning = true;
+            B("Rescan").IsEnabled = false;
+            T("ScanText").Text = "Scanning…";
+            scanError = null;
+            try {
+                var cards = await Task.Run(() => DeviceChoice.Scan());
+                SetDevices(cards);
+            } catch (Exception ex) {
+                scanError = ex.GetBaseException().Message;
+                SetDevices(new List<DeviceChoice>());
+            } finally {
+                B("Rescan").IsEnabled = true;
+                T("ScanText").Text = "Refresh";
+                scanning = false;
+                PickDevice(Device);
             }
-            if (!Running) T("Backend").Text = n == 0 ? "Auto  ·  CPU and NVIDIA calibration" :
-                n == 1 ? "NVIDIA RTX 5080  ·  CUDA required" : "CPU  ·  Parallel workers";
+        }
+
+        internal void SetDevices(List<DeviceChoice> cards)
+        {
+            var old = Device;
+            var items = new List<DeviceChoice> { DeviceChoice.Auto };
+            items.AddRange(cards);
+            items.Add(DeviceChoice.Cpu);
+            gpuEntries = cards.Count;
+            var same = items.Find(c => c.Id == old.Id && c.Record == old.Record);
+            unavailable = null;
+            if (same == null) {
+                // Leave an unavailable choice pinned. The engine rejects it
+                // rather than silently running the next batch on another GPU.
+                same = unavailable = old;
+                items.Insert(1, old);
+            }
+            Picker.ItemsSource = items;
+            Picker.SelectedItem = same;
+        }
+
+        void PickDevice(DeviceChoice choice)
+        {
+            if (Device.Id != choice.Id || Device.Record != choice.Record) previous = previousEnd = 0;
+            Device = choice;
+            Picker.ToolTip = choice.Title + "\n" + choice.Detail;
+            if (!Running && !Loading) {
+                string status = choice == DeviceChoice.Auto ? "Auto  ·  CPU and GPU calibration" :
+                    choice == DeviceChoice.Cpu ? "CPU  ·  Parallel workers" : choice.Title + "  ·  " + choice.Detail;
+                if (choice == unavailable) status = "Selected GPU unavailable. Choose another device or refresh.";
+                else if (choice != DeviceChoice.Cpu && scanError != null) status = scanError;
+                else if (choice == DeviceChoice.Auto && gpuEntries == 0 && !scanning)
+                    status = "No dedicated GPU detected  ·  Auto can use the CPU";
+                T("Backend").Text = status;
+            }
         }
 
         static string Bytes(long size)
@@ -270,7 +322,7 @@ namespace PiForge
                 btn.Background = active ? ColorOf("#25403F") : ColorOf("#202A39");
                 btn.Foreground = active ? Mint : Muted;
             }
-            B("Run").IsEnabled = valid || busy;
+            B("Run").IsEnabled = (valid && Device != unavailable) || busy;
             B("Run").Background = busy ? Coral : Mint;
             B("Run").Foreground = busy ? Pink : Dark;
             T("RunIcon").Text = busy ? "\uE71A" : "\uE768";
@@ -450,7 +502,7 @@ namespace PiForge
             T("Converted").Text = N(m == null ? 0 : m.Converted);
             T("Saved").Text = N(saved);
             T("Saved").ToolTip = N(saved) + " decimal places saved in this session";
-            if (m != null) T("Backend").Text = m.Backend;
+            if (m != null && (Running || Device != unavailable)) T("Backend").Text = m.Backend;
             T("Converted").ToolTip = T("Converted").Text + " positions formatted in this batch";
             T("GPU").Text = m != null && m.Products > 0 ?
                 N(m.Products) + " GPU products" + (m.Milliseconds > 0 ? "   ·   " + m.Milliseconds.ToString("N1", En) + " ms CUDA" : "") :

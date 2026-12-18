@@ -62,7 +62,7 @@ namespace PiForge
                     if (line.Contains("Using CPU.")) Backend = "CPU  ·  Faster in calibration";
                 } else if (line.Contains("CPU selected.") || line.Contains("CPU selected for") ||
                            line.Contains("CPU selected by") || line.Contains("GPU disabled.")) {
-                    Backend = line.Contains("NVIDIA unavailable") ? "CPU  ·  NVIDIA unavailable" : "CPU";
+                    Backend = line.Contains("GPU unavailable") ? "CPU  ·  GPU unavailable" : "CPU";
                 }
                 return;
             }
@@ -79,7 +79,7 @@ namespace PiForge
             if (key == "published") { Stage = "Saving batch checksum"; return; }
             if (f[2] == "begin") {
                 switch (key) {
-                    case "device": Phase(key, 0, .006, "Testing NVIDIA acceleration", now); break;
+                    case "device": Phase(key, 0, .006, "Testing GPU acceleration", now); break;
                     case "load": Phase(key, .006, .022, "Checking saved state", now); break;
                     case "series": Phase(key, .022, seriesEnd, "Computing the series", now); break;
                     case "merge": Phase(key, seriesEnd, seriesEnd+.052, "Extending the saved series", now); break;
