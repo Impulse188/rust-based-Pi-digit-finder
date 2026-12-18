@@ -39,6 +39,23 @@ namespace PiForge
             d.Window.Height = 808;
             d.Root = Path.Combine(root, "PiForge");
             d.Refresh();
+            Check(d.T("TotalElapsed").Text == "00:00.000" && d.T("Speed").Text == "—", "Idle total and throughput");
+            var rate = new Meter(1000, 9000, false, 0, 0);
+            rate.Fraction = .25;
+            rate.Tick(.5);
+            Check(rate.Rate == 500, "Live rate uses only new batch digits");
+            rate.Tick(3.6);
+            Check(rate.Rate == 0, "Stalled rate drops to zero after the rolling window");
+            rate.Fraction = .5;
+            rate.Tick(4.1);
+            Check(Math.Abs(rate.Rate - 500) < .001, "Rate resumes after a stall");
+            for (int i=1; i<=700; i++) {
+                rate.Fraction = .5 + .0005 * i;
+                rate.Tick(4.1 + i * .2);
+            }
+            Check(Math.Abs(rate.Rate - 2.5) < .001, "Graph compression leaves live speed unchanged");
+            rate.Finish(200);
+            Check(rate.Rate == 5 && Desktop.RateText(rate.Rate) == "5.00", "Completed rate uses checked batch size over elapsed time");
             Check(d.T("Elapsed").Text == "00:00.000" && d.T("Eta").Text == "—", "Idle clocks");
             Check(Desktop.Clock(.001) == "1.000 ms" && Desktop.Clock(1.001) == "00:01.001"
                 && Desktop.Clock(12.345) == "00:12.345", "Preserve milliseconds including leading zeros");
@@ -60,6 +77,7 @@ namespace PiForge
             d.Meter.Feed("@PF1\tseries\tbegin\t0\t100\t0\t0", 0);
             Check(!d.Meter.Tick(.037) && d.Meter.Points.Count == 1, "Fast clock ticks avoid graph rebuilds");
             d.Render();
+            Check(d.T("Elapsed").Text == d.T("TotalElapsed").Text, "First batch and total clocks agree");
             Check(d.T("Elapsed").Text == "37.000 ms" && d.Meter.Remaining > 0 && d.Meter.Remaining < 1
                 && d.T("Eta").Text == Desktop.Clock(d.Meter.Remaining), "Subsecond elapsed and ETA");
             d.Meter.Finish(.1234);
@@ -128,6 +146,8 @@ namespace PiForge
             Check(m.Remaining > 0 && m.Fraction < 1 && m.Fraction > .5 && m.Converted==0, "Estimated progress is separate from converted digits");
             d.Refresh();
             Check(d.T("Elapsed").Text == "00:10.123" && d.T("Eta").Text == Desktop.Clock(m.Remaining), "Running dashboard clocks");
+            Check(d.T("Speed").Text == "≈ " + Desktop.RateText(m.Rate) && m.Rate > 0,
+                "Live digits per second is labelled as an estimate");
             d.Box("Offset").Text = d.Meter.End.ToString();
             d.Box("Amount").Text = "25M";
             Check(d.B("ApplySize").IsEnabled && d.T("Goal").Text.Contains("10,000,000"), "Edit leaves the active target untouched");
@@ -165,6 +185,20 @@ namespace PiForge
                 && d.T("EtaTitle").Text == "Compute time" && d.T("Eta").Text == Desktop.ComputeTime(d.Meter.ComputeNs),
                 "Completed batch shows measured compute time and full elapsed time");
             Console.WriteLine("50 new digits: " + d.T("Eta").Text + " compute, " + d.T("Elapsed").Text + " elapsed");
+            long combined = d.Data.TotalNs;
+            var times = d.Data.History();
+            Check(times.Length == 2 && times[0].Digits == 50 && times[1].Digits == 31 &&
+                times[0].Ns > 0 && times[1].Ns > 0 && times[0].Ns + times[1].Ns == combined,
+                "Session total equals the two individual batch times");
+            Check(d.T("TotalElapsed").Text == Desktop.Clock(combined / 1e9)
+                && d.T("Speed").Text == Desktop.RateText(50 / d.Meter.Elapsed), "Total clock and completed batch throughput");
+            d.B("HistoryButton").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            await Task.Delay(130);
+            Check(d.History.IsOpen && d.U<System.Windows.Controls.ListBox>("HistoryRows").Items.Count == 2,
+                "Batch history lists both saved durations");
+            SnapshotView((FrameworkElement)d.History.Child, Path.Combine(previews,"history.png"));
+            d.History.IsOpen = false;
+            Check(d.Data.TotalNs == combined, "Idle time does not advance the total");
             string folder = d.Data.Folder;
             Check(File.ReadAllText(d.Data.FileAt(0,31)) == known.Substring(0,33)+"\n", "First verified file includes 3.");
             Check(File.ReadAllText(d.Data.Last) == known.Substring(33,50)+"\n", "Next segment starts at place 32 with a zero");
@@ -173,6 +207,8 @@ namespace PiForge
             d.Data.Dispose();
             d.Data = null;
             await d.Load(Path.Combine(folder,Session.Manifest));
+            Check(d.Data.TotalNs == combined && d.Data.MissingTimes == 0
+                && d.T("TotalElapsed").Text == Desktop.Clock(combined / 1e9), "Restored total and individual timings");
             Check(d.Data.Next == 81 && d.Data.Saved == 81 && d.Box("Amount").Text == "50"
                 && d.Data.Preview() == known.Substring(33,50) && !d.C("Continuous").IsChecked.Value,
                 "Reopen mixed sizes at the exact next digit");
@@ -180,7 +216,11 @@ namespace PiForge
             Check(!d.B("Run").IsEnabled, "Changed size must fit the remaining range");
             d.Box("Amount").Text = "17";
             Check(d.B("Run").IsEnabled && d.Box("Amount").IsEnabled, "Can resize a reopened session");
-            await d.Calculate();
+            var resumed = d.Calculate();
+            Check(d.Meter.PriorNs == combined && d.Meter.Rate == -1 && d.T("TotalElapsed").Text == Desktop.Clock(combined / 1e9),
+                "Starting next batch resets its speed and preserves accumulated time");
+            await resumed;
+            Check(d.Data.TotalNs == combined + d.Data.LastNs, "Resumed batch added exactly once");
             Check(File.ReadAllText(d.Data.Last) == known.Substring(83,17)+"\n" && d.Data.Saved == 98, "Smaller batch after restart");
             d.C("Continuous").IsChecked = true;
             d.Box("Amount").Text = "29";
@@ -226,15 +266,23 @@ namespace PiForge
             Snapshot(d, Path.Combine(previews,"short.png"));
             d.Data.Dispose();
             d.Data = null;
-            string legacy;
+            string legacy, oldTime, corruptTime;
             using (var fixedSize = Session.Create(root, 11, 31, false)) {
                 legacy = Path.Combine(fixedSize.Folder, Session.Manifest);
                 for (int i = 0; i < 2; i++) fixedSize.Run(DeviceChoice.Cpu, null, line => {}, CancellationToken.None);
+                oldTime = fixedSize.TimePath(fixedSize.FileAt(31));
+                corruptTime = fixedSize.TimePath(fixedSize.Last);
             }
+            File.Delete(oldTime);
+            File.WriteAllText(corruptTime, "1000");
             using (var restored = Session.Open(legacy, CancellationToken.None)) {
                 Check(restored.Next == 53 && restored.Saved == 22, "Read earlier fixed-size sessions with an offset");
+                Check(restored.TotalNs == 0 && restored.MissingTimes == 2,
+                    "Missing and corrupt timing records leave verified digits intact");
                 restored.SetSize(50);
                 restored.Run(DeviceChoice.Cpu, null, line => {}, CancellationToken.None);
+                Check(restored.TotalNs == restored.LastNs && restored.TotalNs > 0 && restored.MissingTimes == 2,
+                    "Only known durations count toward the restored total");
                 Check(restored.Next == 103 && restored.Saved == 72 && restored.Preview() == known.Substring(55,50),
                     "Resize an earlier session without changing its starting offset");
             }
@@ -244,13 +292,14 @@ namespace PiForge
                     if (line.StartsWith("@PF1\tdecimal\tend\t100\t100\t")) signal = true;
                 }, CancellationToken.None);
                 Check(signal && File.ReadAllText(other.Last) == known.Substring(33,100)+"\n", "Prefix input and measured decimal count");
+                long savedTime = other.TotalNs;
                 bool aborted = false;
                 try { other.Run(DeviceChoice.Cpu, null, line => {}, new CancellationToken(true)); }
                 catch (OperationCanceledException) { aborted = true; }
-                Check(aborted && other.Batches == 1, "Cancelled run leaves saved total unchanged");
+                Check(aborted && other.Batches == 1 && other.TotalNs == savedTime, "Cancelled run leaves saved total unchanged");
                 File.WriteAllText(other.FileAt(other.Next), "existing");
                 try { other.Run(DeviceChoice.Cpu, null, line => {}, CancellationToken.None); } catch (IOException) {}
-                Check(other.Batches == 1 && File.ReadAllText(other.FileAt(other.Next))=="existing", "No overwrite or false progress");
+                Check(other.TotalNs == savedTime && other.Batches == 1 && File.ReadAllText(other.FileAt(other.Next))=="existing", "No overwrite or false progress");
             }
         }
 

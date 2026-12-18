@@ -105,7 +105,7 @@
                           VerticalAlignment="Center" HorizontalAlignment="Center" Stretch="Uniform" Width="22" Height="19"/>
                 </Border>
                 <TextBlock Text="PiForge" FontSize="21" FontWeight="SemiBold" Margin="11,0,0,1"/>
-                <TextBlock Text="3.2" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
+                <TextBlock Text="3.3" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button Name="OpenSession" Style="{StaticResource bare}" ToolTip="Choose a session.piforge file">
                         <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8E5;" Margin="0,0,8,0"/><TextBlock Text="Open session"/></StackPanel>
@@ -242,9 +242,13 @@
                     <Grid Name="Summary">
                         <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition Height="67"/><RowDefinition Height="24"/><RowDefinition/></Grid.RowDefinitions>
                         <DockPanel>
-                            <Border Background="#193832" CornerRadius="12" Padding="11,3" VerticalAlignment="Center" DockPanel.Dock="Right">
-                                <TextBlock Name="Batch" Text="Batch 1" Foreground="{StaticResource Accent}" FontSize="13" FontWeight="SemiBold"/>
-                            </Border>
+                            <Button Name="HistoryButton" DockPanel.Dock="Right" VerticalAlignment="Center" Background="#193832" Padding="11,4"
+                                    ToolTip="View elapsed time and average speed for each saved batch" AutomationProperties.Name="Batch history">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Name="Batch" Text="Batch 1" Foreground="{StaticResource Accent}" FontSize="13" FontWeight="SemiBold"/>
+                                    <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Margin="7,0,0,0" Foreground="{StaticResource Accent}"/>
+                                </StackPanel>
+                            </Button>
                             <Ellipse Name="Dot" Fill="#99A7BE" Width="8" Height="8" Margin="0,0,9,0"/>
                             <TextBlock Name="Stage" Text="Ready to calculate" FontSize="15" Foreground="#CAD5E7" TextTrimming="CharacterEllipsis"/>
                         </DockPanel>
@@ -266,9 +270,8 @@
                         </Border>
                         <UniformGrid Name="Statistics" Grid.Row="3" Rows="1" Margin="0,18,0,0">
                             <StackPanel><TextBlock Text="Batch elapsed" Style="{StaticResource hint}"/><TextBlock Name="Elapsed" Text="00:00.000" Style="{StaticResource metric}"/></StackPanel>
+                            <StackPanel><TextBlock Name="TotalTitle" Text="Total elapsed" Style="{StaticResource hint}"/><TextBlock Name="TotalElapsed" Text="00:00.000" Style="{StaticResource metric}"/></StackPanel>
                             <StackPanel><TextBlock Name="EtaTitle" Text="Time left (est.)" Style="{StaticResource hint}"/><TextBlock Name="Eta" Text="—" Style="{StaticResource metric}"/></StackPanel>
-                            <StackPanel ToolTip="Decimal positions converted in this batch, before the final checks">
-                                <TextBlock Text="Converted" Style="{StaticResource hint}"/><TextBlock Name="Converted" Text="0" Style="{StaticResource metric}"/></StackPanel>
                             <StackPanel ToolTip="Checked digits written across all batches in this session">
                                 <TextBlock Text="Total saved" Style="{StaticResource hint}"/><TextBlock Name="Saved" Text="0" Style="{StaticResource metric}" Foreground="{StaticResource Accent}"/></StackPanel>
                         </UniformGrid>
@@ -277,11 +280,17 @@
                 <Border Name="ChartCard" Grid.Row="2" Style="{StaticResource card}" Padding="24,16,24,12">
                     <DockPanel>
                         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,9">
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <Path Stroke="{StaticResource Accent}" StrokeThickness="2.5" Data="M0,3 L16,3" VerticalAlignment="Center"/>
-                                <TextBlock Text="Estimated digits" Style="{StaticResource hint}" Margin="7,0,0,0"/>
+                            <StackPanel Name="SpeedPanel" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Stroke="{StaticResource Accent}" StrokeThickness="1.7" StrokeLineJoin="Round" Data="M0,7 L5,7 8,1 12,13 15,7 20,7" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                                <TextBlock Name="Speed" Text="—" FontSize="16" Foreground="{StaticResource Accent}" FontWeight="SemiBold"/>
+                                <TextBlock Name="SpeedUnit" Text="digits/s" Style="{StaticResource hint}" Margin="5,0,0,0"/>
                             </StackPanel>
-                            <TextBlock Text="Batch progress" Style="{StaticResource section}"/>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Batch progress" Style="{StaticResource section}" ToolTip="Estimated digits over elapsed time"/>
+                                <Border Width="1" Height="14" Background="#344359" Margin="13,0"/>
+                                <TextBlock Text="Converted" Style="{StaticResource hint}"/>
+                                <TextBlock Name="Converted" Text="0" FontSize="13" Foreground="#D5DEED" Margin="6,0,0,0"/>
+                            </StackPanel>
                         </DockPanel>
                         <Grid>
                             <Canvas Name="Plot" ClipToBounds="True" Background="Transparent"/>
@@ -307,6 +316,44 @@
                 </Border>
             </Grid>
         </Grid>
+        <Popup Name="History" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" HorizontalOffset="-378" VerticalOffset="6">
+            <Border Width="484" Padding="16" CornerRadius="12" Background="#192231" BorderBrush="#38465B" BorderThickness="1">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,14">
+                        <Button Name="CloseHistory" DockPanel.Dock="Right" Style="{StaticResource bare}" Padding="6,3" Content="&#xE8BB;" FontFamily="Segoe MDL2 Assets" ToolTip="Close history"/>
+                        <TextBlock Text="Batch history" Style="{StaticResource section}"/>
+                    </DockPanel>
+                    <Grid Margin="0,0,0,7">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="62"/><ColumnDefinition Width="113"/><ColumnDefinition Width="135"/><ColumnDefinition Width="121"/></Grid.ColumnDefinitions>
+                        <TextBlock Text="Batch" Style="{StaticResource hint}"/>
+                        <TextBlock Text="Digits" Grid.Column="1" HorizontalAlignment="Right" Style="{StaticResource hint}"/>
+                        <TextBlock Text="Elapsed" Grid.Column="2" HorizontalAlignment="Right" Style="{StaticResource hint}"/>
+                        <TextBlock Text="Avg digits/s" Grid.Column="3" HorizontalAlignment="Right" Style="{StaticResource hint}"/>
+                    </Grid>
+                    <Border Height="1" Background="#354358"/>
+                    <TextBlock Name="NoHistory" Text="Batch times will appear here after each save." Style="{StaticResource hint}" Margin="0,14,0,0"/>
+                    <ListBox Name="HistoryRows" MaxHeight="242" Background="Transparent" BorderThickness="0" Padding="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingStackPanel.IsVirtualizing="True" VirtualizingStackPanel.VirtualizationMode="Recycling">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+                                    <Border Padding="0,8" BorderBrush="#2C394B" BorderThickness="0,0,0,1">
+                                        <Grid TextBlock.Foreground="#EFF5FF" TextBlock.FontSize="13">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="62"/><ColumnDefinition Width="113"/><ColumnDefinition Width="135"/><ColumnDefinition Width="121"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding Index}" Foreground="{StaticResource Accent}"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding Digits}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Grid.Column="2" Text="{Binding Time}" HorizontalAlignment="Right" ToolTip="{Binding Exact}"/>
+                                            <TextBlock Grid.Column="3" Text="{Binding Speed}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
+                                        </Grid>
+                                    </Border>
+                                </ControlTemplate></Setter.Value></Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                    </ListBox>
+                    <TextBlock Name="HistoryNote" Style="{StaticResource hint}" TextWrapping="Wrap" Margin="0,11,0,0"/>
+                </StackPanel>
+            </Border>
+        </Popup>
         <DockPanel Grid.Row="2" Margin="26,0" LastChildFill="True">
             <TextBlock Name="GPU" Style="{StaticResource hint}" FontSize="12" DockPanel.Dock="Right"/>
             <TextBlock Name="Backend" Style="{StaticResource hint}" FontSize="12" TextTrimming="CharacterEllipsis"/>

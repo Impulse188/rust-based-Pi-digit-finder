@@ -102,6 +102,12 @@ namespace PiForge
                 Window.WindowState = Window.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
             };
             Window.Closing += Closing;
+            History.PlacementTarget = B("HistoryButton");
+            B("HistoryButton").Click += delegate {
+                RefreshHistory();
+                History.IsOpen = true;
+            };
+            B("CloseHistory").Click += delegate { History.IsOpen = false; };
             Window.Closed += delegate { timer.Stop(); if (Data != null) Data.Dispose(); };
             Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PiForge");
             B("Browse").Click += delegate {
@@ -240,6 +246,7 @@ namespace PiForge
             if (Data != null) Data.Dispose();
             Data = null;
             Meter = null;
+            History.IsOpen = false;
             currentStage = "Ready to calculate";
             previous = previousEnd = 0;
             SetPrefix(null);
@@ -416,6 +423,7 @@ namespace PiForge
         internal async Task Load(string path)
         {
             if (Data != null && String.Equals(Path.GetDirectoryName(path), Data.Folder, StringComparison.OrdinalIgnoreCase)) return;
+            History.IsOpen = false;
             Loading = true;
             cancel = new CancellationTokenSource();
             currentStage = "Checking saved batches";
@@ -472,7 +480,9 @@ namespace PiForge
                     var drive = new DriveInfo(Path.GetPathRoot(Data.Folder));
                     if (drive.AvailableFreeSpace < Data.Bytes)
                         throw new IOException("Insufficient free space for the next file. Saved batches are intact.");
-                    var meter = new Meter(Data.Size, Data.Next, Data.Verify, previous, previousEnd);
+                    var meter = new Meter(Data.Size, Data.Next, Data.Verify, previous, previousEnd) {
+                        PriorNs = Data.TotalNs, BatchNumber = Data.Batches + 1
+                    };
                     Meter = meter;
                     Box("Offset").Text = meter.End.ToString(En);
                     Refresh();
@@ -485,12 +495,13 @@ namespace PiForge
                             if (Meter == meter && clock.IsRunning) meter.Feed(line, seconds);
                         }));
                     };
-                    meter.ComputeNs = await Task.Run(() => Data.Run(Device, Prefix, feed, token));
+                    meter.ComputeNs = await Task.Run(() => Data.Run(Device, Prefix, feed, token, clock));
                     clock.Stop();
                     timer.Stop();
-                    previous = ((double)clock.ElapsedTicks / Stopwatch.Frequency);
+                    previous = Data.LastNs / 1e9;
                     previousEnd = Data.Next;
                     meter.Finish(previous);
+                    if (History.IsOpen) RefreshHistory();
                     Box("Offset").Text = Data.Next.ToString(En);
                     Preview(Data.Preview(), true);
                     Render();
@@ -553,10 +564,48 @@ namespace PiForge
             return time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss" : @"mm\:ss", En);
         }
 
+        internal static string RateText(double rate)
+        {
+            if (rate < 0 || Double.IsNaN(rate) || Double.IsInfinity(rate)) return "—";
+            if (rate > 0 && rate < .01) return "< 0.01";
+            return rate >= 1e9 ? Short(rate) : rate.ToString(rate > 0 && rate < 100 ? "N2" : "N0", En);
+        }
+
+        internal System.Windows.Controls.Primitives.Popup History
+        {
+            get { return U<System.Windows.Controls.Primitives.Popup>("History"); }
+        }
+
+        internal sealed class HistoryRow
+        {
+            readonly Session.BatchTime item;
+            internal HistoryRow(Session.BatchTime time) { item = time; }
+            public string Index { get { return N(item.Number); } }
+            public string Digits { get { return N(item.Digits); } }
+            public string Time { get { return item.Ns == 0 ? "—" : Clock(item.Ns / 1e9); } }
+            public string Exact { get { return item.Ns == 0 ? "No saved time" : N(item.Ns) + " ns"; } }
+            public string Speed { get { return item.Ns == 0 ? "—" : RateText(item.Digits / (item.Ns / 1e9)); } }
+        }
+
+        void RefreshHistory()
+        {
+            var times = Data == null ? new Session.BatchTime[0] : Data.History();
+            U<ListBox>("HistoryRows").ItemsSource = Array.ConvertAll(times, t => new HistoryRow(t));
+            T("NoHistory").Visibility = times.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            T("HistoryNote").Text = Data != null && Data.MissingTimes > 0 ?
+                "Rows with no timing record show a dash and are excluded from total elapsed time." :
+                "Saved batches only. Elapsed time includes verification and file output.";
+        }
+
         void RenderClocks()
         {
             var m = Meter;
             T("Elapsed").Text = Clock(m == null ? 0 : m.Elapsed);
+            // Freeze the baseline at launch so the worker publishing a file
+            // before the UI continuation runs cannot count its time twice.
+            bool live = Running && m != null && m.Fraction < 1;
+            double total = live ? m.PriorNs / 1e9 + m.Elapsed : Data == null ? 0 : Data.TotalNs / 1e9;
+            T("TotalElapsed").Text = total == 0 && Data != null && Data.MissingTimes > 0 ? "—" : Clock(total);
             double left = m == null ? -1 : m.Remaining;
             bool done = m != null && m.Fraction == 1 && m.ComputeNs > 0;
             T("Eta").Text = done ? ComputeTime(m.ComputeNs) : left < 0 && Running ?
@@ -569,7 +618,8 @@ namespace PiForge
             bool complete = m != null && m.Fraction == 1;
             double fraction = m == null ? 0 : m.Fraction;
             long saved = Data == null ? 0 : Data.Saved;
-            long batch = Data == null ? 1 : Data.Batches + (complete ? 0 : 1);
+            long batch = m != null && m.BatchNumber > 0 ? m.BatchNumber :
+                Data == null ? 1 : Data.Batches + (complete ? 0 : 1);
             T("Batch").Text = "Batch " + N(batch);
             T("Stage").Text = m == null ? currentStage : m.Stage;
             U<System.Windows.Shapes.Ellipse>("Dot").Fill = Running || complete ? Mint : Muted;
@@ -584,6 +634,15 @@ namespace PiForge
                 "Estimated time left in this batch";
             T("Elapsed").ToolTip = complete ? N((long)((decimal)m.Elapsed * 1000000000)) +
                 " ns for the full batch including startup and file checks" : "Elapsed time for this batch";
+            long missing = Data == null ? 0 : Data.MissingTimes;
+            T("TotalTitle").Text = missing > 0 ? "Total elapsed*" : "Total elapsed";
+            T("TotalElapsed").ToolTip = missing > 0 ? "No saved timing for " + N(missing) + " batch(es). Open batch history for details." :
+                "Time spent on saved batches plus the running batch. Excludes idle time and cancelled work.";
+            bool hasRate = m != null && (Running || complete) && m.Rate >= 0;
+            T("Speed").Text = hasRate ? (complete ? "" : "≈ ") + RateText(m.Rate) : "—";
+            T("SpeedUnit").Text = complete ? "digits/s avg" : "digits/s";
+            U<StackPanel>("SpeedPanel").ToolTip = complete ? "Verified digits divided by full batch elapsed time." :
+                "Estimated digits per second over the last three seconds of batch progress.";
             RenderClocks();
             T("Converted").Text = N(m == null ? 0 : m.Converted);
             T("Saved").Text = N(saved);

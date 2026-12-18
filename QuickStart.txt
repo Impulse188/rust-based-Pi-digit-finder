@@ -1,4 +1,4 @@
-PiForge Desktop 3.2  |  Windows x64
+PiForge Desktop 3.3  |  Windows x64
 
 Extract the entire ZIP, then open PiForge Desktop.exe.
 Keep piforge.exe in the same folder. It is the background Rust engine.
@@ -20,8 +20,14 @@ If a selected device fails its checks, choose another device or Auto.
 
 The large count and graph estimate batch progress. Converted counts decimal
 positions formatted so far. Total saved counts checked digits across batches.
+Digits/s estimates speed over the last three seconds. After saving, the app
+shows the verified batch average. Batch elapsed resets for each new batch.
+Total elapsed combines saved batches and the active run. It skips idle time
+and cancelled work. Click the Batch button for individual times and speeds.
+An asterisk marks missing timing data, including batches from older versions.
+
 Timers automatically show ns, µs, ms, minutes and seconds or longer
-units. Batch elapsed covers the whole run. After completion the ETA becomes
+units. Batch elapsed includes file checks. After completion the ETA becomes
 Compute time for the calculation stages. It uses microseconds below 100 ms
 and nanoseconds below 1 microsecond. Hover for the count in nanoseconds.
 

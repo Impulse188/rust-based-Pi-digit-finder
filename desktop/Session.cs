@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
@@ -25,6 +26,23 @@ namespace PiForge
         internal long Next { get { return Start + Saved; } }
         internal string Last { get; private set; }
         readonly FileStream lease;
+        internal long TotalNs { get; private set; }
+        internal long LastNs { get; private set; }
+        internal long MissingTimes { get; private set; }
+        readonly List<BatchTime> times = new List<BatchTime>();
+
+        internal struct BatchTime
+        {
+            internal long Number, Digits, Ns;
+        }
+
+        internal BatchTime[] History()
+        {
+            BatchTime[] rows;
+            lock (times) rows = times.ToArray();
+            Array.Reverse(rows);
+            return rows;
+        }
 
         internal static long Parse(string input, bool allowZero)
         {
@@ -132,10 +150,12 @@ namespace PiForge
                         throw new InvalidDataException("Saved batches have a gap, overlap or invalid range.\n" + file);
                     s.SetSize(last - s.Next);
                     string receipt = s.Receipt(s.Next);
-                    if (new FileInfo(file).Length != s.Bytes || !File.Exists(receipt)
-                        || new FileInfo(receipt).Length != 64 || Hash(file, token) != File.ReadAllText(receipt))
+                    if (new FileInfo(file).Length != s.Bytes || !File.Exists(receipt) || new FileInfo(receipt).Length != 64)
                         throw new InvalidDataException("A saved batch failed the integrity check.\n" + file);
-                    s.Accept(file);
+                    string digest = File.ReadAllText(receipt);
+                    if (Hash(file, token) != digest)
+                        throw new InvalidDataException("A saved batch failed the integrity check.\n" + file);
+                    s.Accept(file, s.ReadTime(file, digest));
                 }
                 return s;
             } catch { s.Dispose(); throw; }
@@ -150,12 +170,47 @@ namespace PiForge
             Size = count;
         }
 
-        void Accept(string file)
+        // Optional timing metadata lives beside the independent digest so that
+        // a legacy session or a damaged time cannot invalidate checked digits.
+        internal string TimePath(string file)
+        {
+            return Path.Combine(Folder, "checks", Path.GetFileName(file) + ".time");
+        }
+
+        static string TimeRecord(string file, string digest, long ns)
+        {
+            string text = ns.ToString(CultureInfo.InvariantCulture) + "\n" + Path.GetFileName(file) + "\n" + digest + "\n";
+            using (var sha = SHA256.Create())
+                return text + Digest(sha.ComputeHash(Encoding.ASCII.GetBytes(text))) + "\n";
+        }
+
+        long ReadTime(string file, string digest)
+        {
+            try {
+                string path = TimePath(file);
+                if (!File.Exists(path) || new FileInfo(path).Length > 256) return 0;
+                string data = File.ReadAllText(path);
+                long ns;
+                if (!Int64.TryParse(data.Split('\n')[0], NumberStyles.None, CultureInfo.InvariantCulture, out ns)
+                    || ns <= 0 || ns > Int64.MaxValue - TotalNs) return 0;
+                return data == TimeRecord(file, digest, ns) ? ns : 0;
+            } catch (IOException) { return 0; }
+              catch (UnauthorizedAccessException) { return 0; }
+        }
+
+        void Accept(string file, long ns)
         {
             Last = file;
             lastSize = Size;
             Saved += Size;
             ++Batches;
+            if (ns <= 0 || ns > Int64.MaxValue - TotalNs) {
+                ns = 0;
+                ++MissingTimes;
+            }
+            LastNs = ns;
+            TotalNs += ns;
+            lock (times) times.Add(new BatchTime { Number = Batches, Digits = Size, Ns = ns });
         }
 
         internal long Bytes { get { return Size + (Next == 0 ? 3 : 1); } }
@@ -182,9 +237,10 @@ namespace PiForge
         }
 
         internal static string Engine { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "piforge.exe"); } }
-        internal long Run(DeviceChoice device, string prefix, Action<string> report, CancellationToken token)
+        internal long Run(DeviceChoice device, string prefix, Action<string> report, CancellationToken token, Stopwatch clock = null)
         {
             token.ThrowIfCancellationRequested();
+            if (clock == null) clock = Stopwatch.StartNew();
             if (Next > Max - Size) throw new InvalidOperationException("This batch would exceed the 10 trillion digit limit.");
             if (!File.Exists(Engine)) throw new FileNotFoundException("Extract the entire ZIP. Keep piforge.exe beside PiForge Desktop.exe.");
             string final = FileAt(Next);
@@ -237,7 +293,14 @@ namespace PiForge
                 // advance the session. Recompute the missing batch on restart.
                 File.WriteAllText(Receipt(Next), digest, Encoding.ASCII);
                 File.Move(pending, final);
-                Accept(final);
+                // Stop measuring at publication. Ignore idle gaps, the time
+                // spent browsing history and the delay before auto-continue.
+                long nsElapsed = (long)(clock.ElapsedTicks * 1000000000m / Stopwatch.Frequency);
+                try {
+                    File.WriteAllText(TimePath(final), TimeRecord(final, digest, nsElapsed), Encoding.ASCII);
+                } catch (IOException) { report("Timing history could not be saved."); }
+                  catch (UnauthorizedAccessException) { report("Timing history could not be saved."); }
+                Accept(final, nsElapsed);
                 return computeNs;
             } finally {
                 try { if (File.Exists(pending)) File.Delete(pending); } catch (IOException) {} catch (UnauthorizedAccessException) {}

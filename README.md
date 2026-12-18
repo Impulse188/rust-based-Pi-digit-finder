@@ -1,4 +1,4 @@
-# PiForge Desktop 3.2
+# PiForge Desktop 3.3
 
 Calculate π to a chosen number of decimal places with parallel CPU workers and optional CUDA or OpenCL acceleration. PiForge uses Chudnovsky binary splitting, exact integer arithmetic and an optional second calculation with Ramanujan's formula.
 
@@ -6,12 +6,16 @@ Calculate π to a chosen number of decimal places with parallel CPU workers and 
 
 ## Run on Windows
 
-1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-3.2-Windows-x64** under **Artifacts**.
+1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-3.3-Windows-x64** under **Artifacts**.
 2. Extract all files and open **PiForge Desktop.exe**. Keep **piforge.exe** beside it. The Windows app launches the Rust engine in the background.
 3. Choose **Digits per batch**. For example, enter `10M` to calculate ten million decimal places. Leave **Start after** at zero for a new expansion, enter a position like `1B`, or choose **Use file** for a decimal prefix. The latter checks the supplied digits in the first batch. A text file alone cannot skip series work.
 4. Under **Compute device**, choose **Auto**, a detected GPU or **CPU only**. Select **Extra verification** to check each batch using a second formula. Choose the parent folder under **Save location** and click **Start calculation**.
 
 ### Read progress
+
+**Digits/s** shows estimated speed over the most recent three seconds of batch progress. PiForge converts decimal digits late in the calculation, so the live rate is marked with ≈. When the batch finishes, **digits/s avg** uses its verified digit count divided by the full elapsed time, including verification and output. A new batch starts a fresh measurement.
+
+**Total elapsed** adds the active batch to the time spent on all saved batches in this session. It excludes idle gaps, opening the session, and stopped or failed attempts. Click the **Batch** button to see each saved batch's size, elapsed time and average speed, newest first. The checks folder keeps a small timing record alongside each file checksum. Earlier versions did not record time. An asterisk beside **Total elapsed** indicates missing timing records. These batches still count towards saved digits and show a dash in the history.
 
 **Batch elapsed** measures the full batch, including starting the worker and saving and checking the file. Timers adapt to the measured duration. For example, `00:03.042` means 3 seconds and 42 milliseconds. Below one second they switch to milliseconds, microseconds (µs) or nanoseconds (ns). At one minute the display switches to minutes and seconds.
 

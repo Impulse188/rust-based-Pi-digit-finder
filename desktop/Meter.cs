@@ -12,7 +12,9 @@ namespace PiForge
     {
         internal readonly List<Point> Points = new List<Point>();
         internal readonly long Size, End;
-        internal long ComputeNs;
+        internal long ComputeNs, PriorNs, BatchNumber;
+        internal double Rate = -1;
+        readonly Queue<Point> recent = new Queue<Point>();
         internal long Converted, Products;
         internal double Milliseconds, Elapsed, Fraction, Remaining = -1;
         internal string Stage = "Starting the engine", Backend = "Choosing a compute device";
@@ -34,6 +36,7 @@ namespace PiForge
             previous = priorEnd > 0 ? prior * Math.Pow((double)(start + size) / priorEnd, 1.12) : 0;
             forecast = previous;
             Points.Add(new Point(0, 0));
+            recent.Enqueue(new Point(0, 0));
         }
 
         void Phase(string key, double from, double to, string text, double now)
@@ -127,6 +130,14 @@ namespace PiForge
                 Remaining = Math.Max(1e-9, remaining);
             }
             if (now - Points[Points.Count - 1].X < .15) return false;
+            // The graph is decimated on long runs. Keep a separate, bounded
+            // three-second window so its resampling never changes the rate.
+            while (recent.Count > 0 && now - recent.Peek().X > 3) recent.Dequeue();
+            if (recent.Count > 0) {
+                var oldest = recent.Peek();
+                Rate = Size * Math.Max(0, Fraction - oldest.Y) / (now - oldest.X);
+            } else Rate = 0;
+            recent.Enqueue(new Point(now, Fraction));
             Add(now);
             return true;
         }
@@ -147,6 +158,7 @@ namespace PiForge
             Converted = Size;
             Remaining = 0;
             Elapsed = seconds;
+            Rate = seconds > 0 ? Size / seconds : -1;
             active = false;
             Add(seconds);
         }
