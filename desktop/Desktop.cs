@@ -52,7 +52,7 @@ namespace PiForge
         readonly Stopwatch clock = new Stopwatch();
         readonly DispatcherTimer timer = new DispatcherTimer();
         CancellationTokenSource cancel;
-        bool closing, asking;
+        bool closing, asking, sizePending;
         double previous;
         long previousEnd;
         long target = 10000000;
@@ -138,9 +138,22 @@ namespace PiForge
             };
             foreach (Button btn in U<Panel>("Presets").Children) {
                 Button preset = btn;
-                btn.Click += delegate { Box("Amount").Text = (string)preset.Content; };
+                btn.Click += delegate {
+                    Box("Amount").Text = (string)preset.Content;
+                    ApplySize();
+                };
             }
-            Box("Amount").TextChanged += delegate { Refresh(); };
+            Box("Amount").TextChanged += delegate {
+                sizePending = Running;
+                Refresh();
+            };
+            B("ApplySize").Click += delegate { ApplySize(); };
+            Box("Amount").KeyDown += (sender, e) => {
+                if (e.Key == System.Windows.Input.Key.Enter && Running) {
+                    ApplySize();
+                    e.Handled = true;
+                }
+            };
             Box("Offset").TextChanged += delegate { Refresh(); };
             C("Verify").Click += delegate { Refresh(); };
             C("Continuous").Checked += delegate { Hint(); };
@@ -157,7 +170,7 @@ namespace PiForge
             timer.Tick += delegate {
                 if (Meter == null || !clock.IsRunning) return;
                 // Read the stopwatch directly. A late UI tick must never lose time.
-                bool redraw = Meter.Tick(clock.Elapsed.TotalSeconds);
+                bool redraw = Meter.Tick(((double)clock.ElapsedTicks / Stopwatch.Frequency));
                 if (redraw) Render();
                 else RenderClocks();
                 bool precise = Meter.Elapsed < 60 || (Meter.Remaining >= 0 && Meter.Remaining < 60);
@@ -198,10 +211,17 @@ namespace PiForge
             U<Panel>("Statistics").Margin = new Thickness(0, compact ? 10 : 18, 0, 0);
         }
 
+        void ApplySize()
+        {
+            if (!Running || B("ApplySize").IsEnabled) sizePending = false;
+            Refresh();
+        }
+
         void Hint()
         {
             T("ContinueHint").Text = C("Continuous").IsChecked == true ?
-                "Repeat until you switch this off" : "Stop after this batch";
+                (sizePending ? "Apply to continue automatically" : "Repeat until you switch this off") :
+                "Stop after this batch";
         }
 
         internal void SetPrefix(string path)
@@ -303,6 +323,10 @@ namespace PiForge
         {
             bool busy = Running || Loading, unlocked = !busy && Data == null;
             U<StackPanel>("FixedOptions").IsEnabled = unlocked;
+            U<StackPanel>("SizeOptions").IsEnabled = !Loading;
+            T("SizeTitle").Text = Data == null && !Running ? "Digits per batch" : "Next batch size";
+            B("ApplySize").Visibility = sizePending ? Visibility.Visible : Visibility.Collapsed;
+            Hint();
             U<StackPanel>("DeviceOptions").IsEnabled = !busy;
             B("Browse").IsEnabled = C("Verify").IsEnabled = unlocked;
             B("New").IsEnabled = B("OpenSession").IsEnabled = !busy;
@@ -311,21 +335,27 @@ namespace PiForge
             T("SaveName").Text = new DirectoryInfo(save).Name;
             B("Browse").ToolTip = B("OpenFolder").ToolTip = save;
             bool valid = false;
+            long size = 0;
             try {
-                long size = Data == null ? Session.Parse(Box("Amount").Text, false) : Data.Size;
-                long start = Data == null ? Session.Parse(Box("Offset").Text, true) : Data.Next;
+                size = Session.Parse(Box("Amount").Text, false);
+                long start = Running && Meter != null ? Meter.End :
+                    Data == null ? Session.Parse(Box("Offset").Text, true) : Data.Next;
                 if (start > Session.Max - size) throw new FormatException("End position exceeds 10 trillion.");
-                target = size;
-                T("Space").Text = "Est. workspace  ·  " + Bytes((start + size) * (C("Verify").IsChecked == true ? 60L : 36L));
+                T("Space").Text = (Running ? "Next workspace  ·  " : "Est. workspace  ·  ") +
+                    Bytes((start + size) * (C("Verify").IsChecked == true ? 60L : 36L));
                 T("Space").Foreground = Muted;
                 valid = true;
             } catch (FormatException e) {
                 T("Space").Text = e.Message;
                 T("Space").Foreground = Pink;
-                if (Data == null) target = 0;
             }
+            B("ApplySize").IsEnabled = valid;
+            if (Running && !sizePending && valid && Meter != null && size != Meter.Size)
+                T("SizeTitle").Text = "Next batch size  ·  Queued";
+            // Never relabel the active or completed graph with the next size.
+            target = Meter != null ? Meter.Size : valid ? size : 0;
             foreach (Button btn in U<Panel>("Presets").Children) {
-                bool active = valid && target == Session.Parse((string)btn.Content, false);
+                bool active = valid && size == Session.Parse((string)btn.Content, false);
                 btn.Background = active ? ColorOf("#25403F") : ColorOf("#202A39");
                 btn.Foreground = active ? Mint : Muted;
             }
@@ -428,10 +458,16 @@ namespace PiForge
                 }
                 do {
                     token.ThrowIfCancellationRequested();
-                    if (Data.Next > Session.Max - Data.Size) {
+                    // Pause at a boundary if the user is still typing. Never
+                    // start a partially entered count on an automatic run.
+                    long nextSize;
+                    try { nextSize = Session.Parse(Box("Amount").Text, false); }
+                    catch (FormatException) { nextSize = 0; }
+                    if (sizePending || nextSize == 0 || Data.Next > Session.Max - nextSize) {
                         C("Continuous").IsChecked = false;
                         break;
                     }
+                    Data.SetSize(nextSize);
                     var drive = new DriveInfo(Path.GetPathRoot(Data.Folder));
                     if (drive.AvailableFreeSpace < Data.Bytes)
                         throw new IOException("Insufficient free space for the next file. Saved batches are intact.");
@@ -443,15 +479,15 @@ namespace PiForge
                     clock.Restart();
                     timer.Start();
                     Action<string> feed = line => {
-                        double seconds = clock.Elapsed.TotalSeconds;
+                        double seconds = ((double)clock.ElapsedTicks / Stopwatch.Frequency);
                         Window.Dispatcher.BeginInvoke(new Action(() => {
                             if (Meter == meter && clock.IsRunning) meter.Feed(line, seconds);
                         }));
                     };
-                    await Task.Run(() => Data.Run(Device, Prefix, feed, token));
+                    meter.ComputeNs = await Task.Run(() => Data.Run(Device, Prefix, feed, token));
                     clock.Stop();
                     timer.Stop();
-                    previous = clock.Elapsed.TotalSeconds;
+                    previous = ((double)clock.ElapsedTicks / Stopwatch.Frequency);
                     previousEnd = Data.Next;
                     meter.Finish(previous);
                     Box("Offset").Text = Data.Next.ToString(En);
@@ -474,15 +510,26 @@ namespace PiForge
                 Error(ex);
             } finally {
                 Running = false;
+                sizePending = false;
                 clock.Stop();
                 timer.Stop();
                 FinishAction();
             }
         }
 
+        internal static string DurationNs(long ns)
+        {
+            if (ns < 1000) return ns.ToString(En) + " ns";
+            if (ns < 1000000) return (ns / 1000m).ToString("0.000", En) + " µs";
+            if (ns < 1000000000) return ((ns / 1000) / 1000m).ToString("0.000", En) + " ms";
+            return Clock(ns / 1e9);
+        }
+
         internal static string Clock(double seconds, bool precise = true)
         {
             if (seconds < 0) return "—";
+            if (precise && seconds > 0 && seconds < 1)
+                return DurationNs((long)((decimal)seconds * 1000000000));
             if (precise && seconds < 60) {
                 // Convert completed milliseconds only. FromSeconds on .NET
                 // Framework rounds to the nearest ms and can show 60 too early.
@@ -500,8 +547,9 @@ namespace PiForge
             var m = Meter;
             T("Elapsed").Text = Clock(m == null ? 0 : m.Elapsed);
             double left = m == null ? -1 : m.Remaining;
-            T("Eta").Text = left < 0 && Running ? "Measuring…" :
-                Clock(left >= 60 ? Math.Ceiling(left) : left);
+            bool done = m != null && m.Fraction == 1 && m.ComputeNs > 0;
+            T("Eta").Text = done ? DurationNs(m.ComputeNs) : left < 0 && Running ?
+                "Measuring…" : Clock(left >= 60 ? Math.Ceiling(left) : left);
         }
 
         internal void Render()
@@ -519,6 +567,12 @@ namespace PiForge
             T("Count").ToolTip = "Estimated work expressed as digits. Only Total saved counts checked output.";
             T("Percent").Text = (100 * fraction).ToString("0.#", En) + "%";
             U<Border>("FillBar").Width = U<Border>("TrackBar").ActualWidth * fraction;
+            bool measured = complete && m.ComputeNs > 0;
+            T("EtaTitle").Text = measured ? "Compute time" : "Time left (est.)";
+            T("Eta").ToolTip = measured ? N(m.ComputeNs) + " ns across the calculation and verification stages" :
+                "Estimated time left in this batch";
+            T("Elapsed").ToolTip = complete ? N((long)((decimal)m.Elapsed * 1000000000)) +
+                " ns for the full batch including startup and file checks" : "Elapsed time for this batch";
             RenderClocks();
             T("Converted").Text = N(m == null ? 0 : m.Converted);
             T("Saved").Text = N(saved);
@@ -568,14 +622,14 @@ namespace PiForge
                 plot.Children.Add(line);
                 Label(plot, Short(Math.Round(target * (1.0 - (double)i / rows))), x - 10, y - 8, 1);
             }
-            double span = empty ? 1 : Math.Max(0.001, Meter.Elapsed);
+            double span = empty ? 1 : Math.Max(1e-9, Meter.Elapsed);
             for (int i = 0; i <= 4; i++) {
                 double left = x + w * i / 4;
                 double t = span * i / 4;
                 if (!empty || i == 0) {
-                    string label = span < 60
-                        ? (Decimal.Truncate((decimal)t * 1000) / 1000).ToString("0.###", En) + "s"
-                        : Clock(t, false);
+                    double scale = span < .000001 ? 1e9 : span < .001 ? 1e6 : span < 1 ? 1000 : 1;
+                    string unit = span < .000001 ? "ns" : span < .001 ? "µs" : span < 1 ? "ms" : "s";
+                    string label = span < 60 ? (t * scale).ToString("0.###", En) + unit : Clock(t, false);
                     Label(plot, label, left, top + h + 7, i == 4 ? 1 : .5);
                 }
             }

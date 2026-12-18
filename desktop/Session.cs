@@ -16,12 +16,14 @@ namespace PiForge
         internal const long Max = 10000000000000L;
         internal const string Manifest = "session.piforge";
         internal readonly string Folder;
-        internal readonly long Size, Start;
+        internal readonly long Start;
+        internal long Size { get; private set; }
+        long lastSize;
         internal readonly bool Verify;
         internal long Batches { get; private set; }
-        internal long Saved { get { return Size * Batches; } }
+        internal long Saved { get; private set; }
         internal long Next { get { return Start + Saved; } }
-        internal string Last { get { return Batches == 0 ? null : FileAt(Next - Size); } }
+        internal string Last { get; private set; }
         readonly FileStream lease;
 
         internal static long Parse(string input, bool allowZero)
@@ -115,26 +117,53 @@ namespace PiForge
             if (Header(size, start, verify) != raw) throw new InvalidDataException("The session file checksum failed.");
             var s = new Session(Path.GetDirectoryName(path), size, start, verify);
             try {
-                while (s.Next <= Max - s.Size && File.Exists(s.FileAt(s.Next))) {
+                // v3 files already encode their inclusive positions. The
+                // immutable header supplies a default for empty sessions.
+                // Never multiply a batch count by the most recent size.
+                string[] files = Directory.GetFiles(s.Folder, "pi-*.txt");
+                Array.Sort(files, StringComparer.Ordinal);
+                foreach (string file in files) {
                     token.ThrowIfCancellationRequested();
-                    string file = s.FileAt(s.Next);
+                    var range = Regex.Match(Path.GetFileName(file), @"\Api-([0-9]{14})-([0-9]{14})\.txt\z");
+                    if (!range.Success) throw new InvalidDataException("Unexpected batch filename.\n" + file);
+                    long first = Int64.Parse(range.Groups[1].Value, CultureInfo.InvariantCulture);
+                    long last = Int64.Parse(range.Groups[2].Value, CultureInfo.InvariantCulture);
+                    if (first != s.Next + 1 || last < first || last > Max)
+                        throw new InvalidDataException("Saved batches have a gap, overlap or invalid range.\n" + file);
+                    s.SetSize(last - s.Next);
                     string receipt = s.Receipt(s.Next);
                     if (new FileInfo(file).Length != s.Bytes || !File.Exists(receipt)
                         || new FileInfo(receipt).Length != 64 || Hash(file, token) != File.ReadAllText(receipt))
                         throw new InvalidDataException("A saved batch failed the integrity check.\n" + file);
-                    s.Batches++;
+                    s.Accept(file);
                 }
-                long count = 0;
-                foreach (var file in Directory.EnumerateFiles(s.Folder, "pi-*.txt")) ++count;
-                if (count != s.Batches) throw new InvalidDataException("A batch is missing or the session folder contains unexpected pi-*.txt files.");
                 return s;
             } catch { s.Dispose(); throw; }
         }
 
-        internal long Bytes { get { return Size + (Next == 0 ? 3 : 1); } }
-        internal string FileAt(long after)
+        // Called only between runs. Live edits stay on the UI thread until
+        // the current worker has returned and published its file.
+        internal void SetSize(long count)
         {
-            return Path.Combine(Folder, "pi-" + (after + 1).ToString("D14") + "-" + (after + Size).ToString("D14") + ".txt");
+            if (count < 1 || count > Max - Next)
+                throw new InvalidOperationException("The next batch exceeds the remaining digit range.");
+            Size = count;
+        }
+
+        void Accept(string file)
+        {
+            Last = file;
+            lastSize = Size;
+            Saved += Size;
+            ++Batches;
+        }
+
+        internal long Bytes { get { return Size + (Next == 0 ? 3 : 1); } }
+        internal string FileAt(long after) { return FileAt(after, Size); }
+        internal string FileAt(long after, long count)
+        {
+            return Path.Combine(Folder, "pi-" + (after + 1).ToString("D14", CultureInfo.InvariantCulture)
+                + "-" + (after + count).ToString("D14", CultureInfo.InvariantCulture) + ".txt");
         }
 
         string Receipt(long after)
@@ -146,14 +175,14 @@ namespace PiForge
         {
             if (Last == null) return "";
             using (var f = File.OpenRead(Last)) {
-                byte[] b = new byte[(int)Math.Min(100, Size)];
+                byte[] b = new byte[(int)Math.Min(100, lastSize)];
                 f.Seek(-b.Length - 1, SeekOrigin.End);
                 using (var reader = new BinaryReader(f)) return Encoding.ASCII.GetString(reader.ReadBytes(b.Length));
             }
         }
 
         internal static string Engine { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "piforge.exe"); } }
-        internal void Run(DeviceChoice device, string prefix, Action<string> report, CancellationToken token)
+        internal long Run(DeviceChoice device, string prefix, Action<string> report, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (Next > Max - Size) throw new InvalidOperationException("This batch would exceed the 10 trillion digit limit.");
@@ -171,6 +200,7 @@ namespace PiForge
             };
             device.Configure(info);
             info.EnvironmentVariables["PIFORGE_DESKTOP"] = "1";
+            long computeNs = 0;
             bool published = false;
             string last = "";
             try {
@@ -182,6 +212,14 @@ namespace PiForge
                         string line;
                         while ((line = p.StandardError.ReadLine()) != null) {
                             last = line;
+                            if (line.StartsWith("@PF1\ttiming\tend\t", StringComparison.Ordinal)) {
+                                var fields = line.Split('\t');
+                                long ns;
+                                if (fields.Length != 7 || !Int64.TryParse(fields[3], out ns) || ns < 0)
+                                    throw new InvalidDataException("Invalid compute time from the engine.");
+                                computeNs = checked(computeNs + ns);
+                                continue;
+                            }
                             if (line.StartsWith("@PF1\tpublished\tend\t" + Size + "\t" + Size + "\t", StringComparison.Ordinal)) published = true;
                             report(line);
                         }
@@ -199,7 +237,8 @@ namespace PiForge
                 // advance the session. Recompute the missing batch on restart.
                 File.WriteAllText(Receipt(Next), digest, Encoding.ASCII);
                 File.Move(pending, final);
-                ++Batches;
+                Accept(final);
+                return computeNs;
             } finally {
                 try { if (File.Exists(pending)) File.Delete(pending); } catch (IOException) {} catch (UnauthorizedAccessException) {}
             }

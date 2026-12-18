@@ -40,8 +40,12 @@ namespace PiForge
             d.Root = Path.Combine(root, "PiForge");
             d.Refresh();
             Check(d.T("Elapsed").Text == "00:00.000" && d.T("Eta").Text == "—", "Idle clocks");
-            Check(Desktop.Clock(.001) == "00:00.001" && Desktop.Clock(1.001) == "00:01.001"
+            Check(Desktop.Clock(.001) == "1.000 ms" && Desktop.Clock(1.001) == "00:01.001"
                 && Desktop.Clock(12.345) == "00:12.345", "Preserve milliseconds including leading zeros");
+            Check(Desktop.DurationNs(999) == "999 ns" && Desktop.DurationNs(1000) == "1.000 µs"
+                && Desktop.DurationNs(999999) == "999.999 µs" && Desktop.DurationNs(1000000) == "1.000 ms"
+                && Desktop.DurationNs(999999999) == "999.999 ms" && Desktop.DurationNs(1000000000) == "00:01.000",
+                "Automatic nanosecond, microsecond, millisecond and second boundaries");
             Check(Desktop.Clock(59.9999999) == "00:59.999" && Desktop.Clock(60) == "01:00"
                 && Desktop.Clock(61.75) == "01:01" && Desktop.Clock(3600) == "1:00:00", "Minute and hour transitions");
             d.Running = true;
@@ -51,11 +55,11 @@ namespace PiForge
             d.Meter.Feed("@PF1\tseries\tbegin\t0\t100\t0\t0", 0);
             Check(!d.Meter.Tick(.037) && d.Meter.Points.Count == 1, "Fast clock ticks avoid graph rebuilds");
             d.Render();
-            Check(d.T("Elapsed").Text == "00:00.037" && d.Meter.Remaining > 0 && d.Meter.Remaining < 1
+            Check(d.T("Elapsed").Text == "37.000 ms" && d.Meter.Remaining > 0 && d.Meter.Remaining < 1
                 && d.T("Eta").Text == Desktop.Clock(d.Meter.Remaining), "Subsecond elapsed and ETA");
             d.Meter.Finish(.1234);
             d.Render();
-            Check(d.T("Elapsed").Text == "00:00.123" && d.T("Eta").Text == "00:00.000", "Finished subsecond time");
+            Check(d.T("Elapsed").Text == "123.400 ms" && d.T("Eta").Text == "00:00.000", "Finished subsecond time");
             d.Meter = null;
             d.Running = false;
             d.Refresh();
@@ -119,6 +123,10 @@ namespace PiForge
             Check(m.Remaining > 0 && m.Fraction < 1 && m.Fraction > .5 && m.Converted==0, "Estimated progress is separate from converted digits");
             d.Refresh();
             Check(d.T("Elapsed").Text == "00:10.123" && d.T("Eta").Text == Desktop.Clock(m.Remaining), "Running dashboard clocks");
+            d.Box("Amount").Text = "25M";
+            Check(d.B("ApplySize").IsEnabled && d.T("Goal").Text.Contains("10,000,000"), "Edit leaves the active target untouched");
+            d.B("ApplySize").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check(d.T("SizeTitle").Text.Contains("Queued"), "Queued next batch size is visible");
             Snapshot(d, Path.Combine(previews,"running.png"));
             d.Window.Width=960; d.Window.Height=655;
             Snapshot(d, Path.Combine(previews,"compact.png"));
@@ -138,26 +146,60 @@ namespace PiForge
                 if (d.Data != null && d.Data.Batches >= 2) d.C("Continuous").IsChecked = false;
             };
             watch.Start();
-            await d.Calculate();
+            var running = d.Calculate();
+            Check(d.Running && d.Box("Amount").IsEnabled && !d.Box("Offset").IsEnabled, "Only the next amount is editable during a run");
+            d.Box("Amount").Text = "50";
+            d.B("ApplySize").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check(d.Data.Size == 31 && d.Meter.Size == 31, "Queued changes cannot alter active batch size");
+            await running;
             watch.Stop();
-            Check(d.Data.Batches == 2 && d.Data.Saved == 62 && d.Meter.Fraction == 1, "Continuous run stops at batch boundary");
-            Check(d.T("Elapsed").Text == Desktop.Clock(d.Meter.Elapsed) && d.T("Eta").Text == "00:00.000",
-                "Completed batch preserves measured duration");
+            Check(d.Data.Batches == 2 && d.Data.Size == 50 && d.Data.Saved == 81 && d.Meter.Fraction == 1,
+                "Automatic continuation accepts a larger batch");
+            Check(d.T("Elapsed").Text == Desktop.Clock(d.Meter.Elapsed) && d.Meter.ComputeNs > 0
+                && d.T("EtaTitle").Text == "Compute time" && d.T("Eta").Text == Desktop.DurationNs(d.Meter.ComputeNs),
+                "Completed batch shows measured compute time and full elapsed time");
+            Console.WriteLine("50 new digits: " + d.T("Eta").Text + " compute, " + d.T("Elapsed").Text + " elapsed");
             string folder = d.Data.Folder;
-            Check(File.ReadAllText(d.Data.FileAt(0)) == known.Substring(0,33)+"\n", "First verified file includes 3.");
-            Check(File.ReadAllText(d.Data.Last) == known.Substring(33,31)+"\n", "Next segment starts at place 32 with a zero");
+            Check(File.ReadAllText(d.Data.FileAt(0,31)) == known.Substring(0,33)+"\n", "First verified file includes 3.");
+            Check(File.ReadAllText(d.Data.Last) == known.Substring(33,50)+"\n", "Next segment starts at place 32 with a zero");
             Check(File.Exists(Path.Combine(folder,".piforge-v2","Chudnovsky.pfc")), "Reusable checkpoint exists");
             Snapshot(d, Path.Combine(previews,"finished.png"));
             d.Data.Dispose();
             d.Data = null;
             await d.Load(Path.Combine(folder,Session.Manifest));
-            Check(d.Data.Next == 62 && !d.C("Continuous").IsChecked.Value, "Reopen session without auto-start");
+            Check(d.Data.Next == 81 && d.Data.Saved == 81 && d.Box("Amount").Text == "50"
+                && d.Data.Preview() == known.Substring(33,50) && !d.C("Continuous").IsChecked.Value,
+                "Reopen mixed sizes at the exact next digit");
+            d.Box("Amount").Text = "10T";
+            Check(!d.B("Run").IsEnabled, "Changed size must fit the remaining range");
+            d.Box("Amount").Text = "17";
+            Check(d.B("Run").IsEnabled && d.Box("Amount").IsEnabled, "Can resize a reopened session");
             await d.Calculate();
-            Check(File.ReadAllText(d.Data.Last) == known.Substring(64,31)+"\n", "Next batch after restart");
-            string first = d.Data.FileAt(0);
+            Check(File.ReadAllText(d.Data.Last) == known.Substring(83,17)+"\n" && d.Data.Saved == 98, "Smaller batch after restart");
+            d.C("Continuous").IsChecked = true;
+            d.Box("Amount").Text = "29";
+            var changing = d.Calculate();
+            d.Box("Amount").Text = "4";
+            await changing;
+            Check(d.Data.Batches == 4 && d.Data.Saved == 127 && d.C("Continuous").IsChecked != true,
+                "Unapplied input pauses automatic continuation at a safe boundary");
+            Check(File.ReadAllText(d.Data.Last) == known.Substring(100,29)+"\n" && d.Data.Preview() == known.Substring(100,29),
+                "Manual increase preserves previous output and preview");
+            string first = d.Data.FileAt(0,31);
             string last = d.Data.Last;
             d.Data.Dispose();
             d.Data = null;
+            string middle = Directory.GetFiles(folder, "pi-00000000000032-*.txt")[0];
+            File.Move(middle, middle + ".missing");
+            bool missing = false;
+            try { using (Session.Open(Path.Combine(folder,Session.Manifest), CancellationToken.None)) {} }
+            catch (InvalidDataException) { missing = true; }
+            File.Move(middle + ".missing", middle);
+            Check(missing, "A gap between different sized batches blocks resume");
+            using (var read = Session.Open(Path.Combine(folder,Session.Manifest), CancellationToken.None)) {
+                Check(read.Saved == 127 && read.Batches == 4 && read.Next == 127 && read.Size == 29,
+                    "Rebuild mixed-size totals from checked ranges");
+            }
             byte[] damaged = File.ReadAllBytes(last);
             damaged[0] = (byte)'x';
             File.WriteAllBytes(last, damaged);
@@ -165,6 +207,30 @@ namespace PiForge
             try { using (Session.Open(Path.Combine(folder,Session.Manifest), CancellationToken.None)) {} }
             catch (InvalidDataException) { caught = true; }
             Check(caught, "Changed output blocks resume");
+            d.Box("Amount").Text = "50";
+            d.Box("Offset").Text = "0";
+            d.C("Verify").IsChecked = false;
+            await d.Calculate();
+            Check(d.Data.Saved == 50 && d.Data.Preview() == known.Substring(2,50)
+                && d.Meter.ComputeNs > 0 && d.Meter.ComputeNs <= d.Meter.Elapsed * 1e9
+                && d.T("Eta").ToolTip.ToString().Contains(" ns"), "Fresh 50-digit run has separate timings and correct output");
+            Console.WriteLine("50 digits from zero: " + d.Meter.ComputeNs + " ns measured, "
+                + d.T("Eta").Text + " compute, " + d.T("Elapsed").Text + " full batch");
+            Snapshot(d, Path.Combine(previews,"short.png"));
+            d.Data.Dispose();
+            d.Data = null;
+            string legacy;
+            using (var fixedSize = Session.Create(root, 11, 31, false)) {
+                legacy = Path.Combine(fixedSize.Folder, Session.Manifest);
+                for (int i = 0; i < 2; i++) fixedSize.Run(DeviceChoice.Cpu, null, line => {}, CancellationToken.None);
+            }
+            using (var restored = Session.Open(legacy, CancellationToken.None)) {
+                Check(restored.Next == 53 && restored.Saved == 22, "Read earlier fixed-size sessions with an offset");
+                restored.SetSize(50);
+                restored.Run(DeviceChoice.Cpu, null, line => {}, CancellationToken.None);
+                Check(restored.Next == 103 && restored.Saved == 72 && restored.Preview() == known.Substring(55,50),
+                    "Resize an earlier session without changing its starting offset");
+            }
             using (var other = Session.Create(root,100,31,true)) {
                 bool signal = false;
                 other.Run(DeviceChoice.Cpu, first, line => {

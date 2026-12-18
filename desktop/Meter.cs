@@ -11,7 +11,8 @@ namespace PiForge
     internal sealed class Meter
     {
         internal readonly List<Point> Points = new List<Point>();
-        internal readonly long Size;
+        internal readonly long Size, End;
+        internal long ComputeNs;
         internal long Converted, Products;
         internal double Milliseconds, Elapsed, Fraction, Remaining = -1;
         internal string Stage = "Starting the engine", Backend = "Choosing a compute device";
@@ -25,6 +26,7 @@ namespace PiForge
         internal Meter(long size, long start, bool check, double prior, long priorEnd)
         {
             Size = size;
+            End = start + size;
             verify = check;
             // Reading a saved prefix reduces the series share, while final
             // arithmetic still scales with the entire end position.
@@ -122,7 +124,7 @@ namespace PiForge
             }
             if (forecast > 0 && Fraction > .005) {
                 double remaining = Math.Max(forecast - now, (1 - Fraction) * forecast * .4);
-                Remaining = Math.Max(.001, remaining);
+                Remaining = Math.Max(1e-9, remaining);
             }
             if (now - Points[Points.Count - 1].X < .15) return false;
             Add(now);

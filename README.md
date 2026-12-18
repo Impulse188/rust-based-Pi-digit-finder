@@ -1,4 +1,4 @@
-# PiForge Desktop 3.1.1
+# PiForge Desktop 3.2
 
 Calculate π to a chosen number of decimal places with parallel CPU workers and optional CUDA or OpenCL acceleration. PiForge uses Chudnovsky binary splitting, exact integer arithmetic and an optional second calculation with Ramanujan's formula.
 
@@ -6,22 +6,27 @@ Calculate π to a chosen number of decimal places with parallel CPU workers and 
 
 ## Run on Windows
 
-1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-3.1.1-Windows-x64** under **Artifacts**.
+1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-3.2-Windows-x64** under **Artifacts**.
 2. Extract all files and open **PiForge Desktop.exe**. Keep **piforge.exe** beside it. The Windows app launches the Rust engine in the background.
 3. Choose **Digits per batch**. For example, enter `10M` to calculate ten million decimal places. Leave **Start after** at zero for a new expansion, enter a position like `1B`, or choose **Use file** for a decimal prefix. The latter checks the supplied digits in the first batch. A text file alone cannot skip series work.
 4. Under **Compute device**, choose **Auto**, a detected GPU or **CPU only**. Select **Extra verification** to check each batch using a second formula. Choose the parent folder under **Save location** and click **Start calculation**.
 
 ### Read progress
 
-The large number, progress bar and graph estimate work for the current batch. The graph uses elapsed time on the horizontal axis. **Batch elapsed** and **Time left (est.)** show milliseconds below one minute. For example, `00:03.042` means 3 seconds and 42 milliseconds. The elapsed timer measures the full batch, including writing and checking the file. The ETA is a forecast and can change as the calculation progresses. PiForge uses measured series work, stage boundaries and the previous batch duration to estimate remaining time. During long operations that lack a work counter it interpolates within that stage. Slow disks, verification and changes of precision can affect the ETA. A continuous session has no scheduled end, so the ETA always refers to the current batch.
+**Batch elapsed** measures the full batch, including starting the worker and saving and checking the file. Timers adapt to the measured duration. For example, `00:03.042` means 3 seconds and 42 milliseconds. Below one second they switch to milliseconds, microseconds (µs) or nanoseconds (ns). At one minute the display switches to minutes and seconds.
+
+**Time left (est.)** forecasts the current batch using measured series work, completed stages and the previous batch duration. The graph and large number estimate progress. A change of precision or a slow disk can affect the forecast.
+
+When a batch finishes, the ETA becomes **Compute time**. This adds up the measured durations of the Rust series, merge, audit, square root, division and decimal conversion stages, including extra verification when enabled. It excludes launching the worker, GPU calibration, separately timed checkpoint operations and final file output. I/O inside an individual stage still counts. Hover over either completed time for the value in nanoseconds. The computer's timer resolution limits the accuracy.
 
 **Converted** counts fractional decimal positions formatted for the current batch. It can stay at zero until the final calculation stages. The parallel converter counts finished blocks even if they finish out of order. The single-step converter reports all positions together. **Total saved** counts only the files published in this session after verification. The initial preview is a static reference. Subsequent previews show up to 100 digits from the latest saved file. GPU runs report the active device and completed products along the bottom. CUDA also reports event time.
 
 ### Continue a calculation
 
-- Click **Next batch** to generate the next range once, or switch on **Continue automatically** to repeat until stopped, an error occurs, or the precision limit is reached. Switch it off during a run to finish that batch. **Stop now** cancels unfinished work after confirmation.
+- Edit **Next batch size** and click **Next batch**. The value is the number of additional decimal places. After saving 10M, entering 25M computes places 10,000,001 through 35,000,000. The current graph always represents its own batch.
+- Turn on **Continue automatically** to repeat the selected size. While running, type a new count and click **Apply** or press **Enter**. A preset queues its value immediately. The change takes effect at the next batch boundary. If an edit is still pending when PiForge is ready to continue, it pauses so you can finish typing. Switch off automatic continuation to finish the active batch and stop. **Stop now** cancels unfinished work after confirmation.
 - Each session has its own folder. Files are named by inclusive decimal positions. Starting at zero with a size of 10M produces digits 1–10,000,000 followed by 10,000,001–20,000,000. Only a file starting at position one includes the leading 3 and point. Every file ends with LF. Existing outputs are never overwritten.
-- Use **Open folder** to find the results. To resume after closing the app, use **Open session** and select `session.piforge`. PiForge validates SHA-256 checksums, lengths and file order before continuing. Retain the complete folder including `checks` and `.piforge-v2`. **New session** lets you choose a different batch size or starting position without deleting the previous session.
+- Use **Open folder** to find the results. To resume after closing the app, use **Open session** and select `session.piforge`. PiForge validates SHA-256 checksums, lengths and file order before continuing. Retain the complete folder including `checks` and `.piforge-v2`. PiForge accepts previous fixed-size sessions and uses the last completed batch size as the default when you reopen. Keep using version 3.2 or later after changing sizes. Choose **New session** to change the starting point or verification mode.
 - Each batch reuses completed series checkpoints. Some calculations still scale with the full end position, so later batches may take longer. Workspace estimates exclude previous output files and are approximate. If the initial prefix file was selected but the first batch was interrupted, reopening uses the stored offset and arithmetic checkpoints. Select the prefix again in a new session if you need to verify that particular file.
 
 ## PowerShell examples

@@ -105,7 +105,7 @@
                           VerticalAlignment="Center" HorizontalAlignment="Center" Stretch="Uniform" Width="22" Height="19"/>
                 </Border>
                 <TextBlock Text="PiForge" FontSize="21" FontWeight="SemiBold" Margin="11,0,0,1"/>
-                <TextBlock Text="3.1.1" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
+                <TextBlock Text="3.2" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button Name="OpenSession" Style="{StaticResource bare}" ToolTip="Choose a session.piforge file">
                         <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8E5;" Margin="0,0,8,0"/><TextBlock Text="Open session"/></StackPanel>
@@ -133,13 +133,18 @@
                             <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE9E9;" Foreground="{StaticResource Accent}" Margin="0,2,10,0" FontSize="17"/>
                             <TextBlock Text="Calculation" Style="{StaticResource section}"/>
                         </StackPanel>
-                        <StackPanel Name="FixedOptions">
-                            <TextBlock Text="Digits per batch" Margin="0,0,0,8"/>
-                            <TextBox Name="Amount" Text="10M" ToolTip="Enter any whole count, or use K, M, B or T"/>
+                        <StackPanel Name="SizeOptions">
+                            <DockPanel Margin="0,0,0,8">
+                                <Button Name="ApplySize" DockPanel.Dock="Right" Style="{StaticResource bare}" Padding="5,0" Content="Apply" Foreground="{StaticResource Accent}" Visibility="Collapsed" ToolTip="Use this number starting with the next batch. You can also press Enter."/>
+                                <TextBlock Name="SizeTitle" Text="Digits per batch"/>
+                            </DockPanel>
+                            <TextBox Name="Amount" Text="10M" ToolTip="Enter a digit count or use K, M, B or T. During a run, press Enter or Apply to set the next batch."/>
                             <UniformGrid Name="Presets" Rows="1" Margin="-3,8,-3,0">
                                 <Button Content="1M" Margin="3,0" Padding="0,5"/><Button Content="10M" Margin="3,0" Padding="0,5"/>
                                 <Button Content="100M" Margin="3,0" Padding="0,5"/><Button Content="1B" Margin="3,0" Padding="0,5"/>
                             </UniformGrid>
+                        </StackPanel>
+                        <StackPanel Name="FixedOptions">
                             <DockPanel Name="StartLabel" Margin="0,16,0,6">
                                 <Button Name="UsePrefix" Content="Use file" Style="{StaticResource bare}" Foreground="{StaticResource Accent}" DockPanel.Dock="Right" Padding="5,3" ToolTip="Use existing digits from a 3. prefix file"/>
                                 <TextBlock Text="Start after" ToolTip="Number of fractional digits to skip"/>
@@ -261,7 +266,7 @@
                         </Border>
                         <UniformGrid Name="Statistics" Grid.Row="3" Rows="1" Margin="0,18,0,0">
                             <StackPanel><TextBlock Text="Batch elapsed" Style="{StaticResource hint}"/><TextBlock Name="Elapsed" Text="00:00.000" Style="{StaticResource metric}"/></StackPanel>
-                            <StackPanel><TextBlock Text="Time left (est.)" Style="{StaticResource hint}"/><TextBlock Name="Eta" Text="—" Style="{StaticResource metric}"/></StackPanel>
+                            <StackPanel><TextBlock Name="EtaTitle" Text="Time left (est.)" Style="{StaticResource hint}"/><TextBlock Name="Eta" Text="—" Style="{StaticResource metric}"/></StackPanel>
                             <StackPanel ToolTip="Decimal positions converted in this batch, before the final checks">
                                 <TextBlock Text="Converted" Style="{StaticResource hint}"/><TextBlock Name="Converted" Text="0" Style="{StaticResource metric}"/></StackPanel>
                             <StackPanel ToolTip="Checked digits written across all batches in this session">

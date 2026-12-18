@@ -1,4 +1,4 @@
-PiForge Desktop 3.1.1  |  Windows x64
+PiForge Desktop 3.2  |  Windows x64
 
 Extract the entire ZIP, then open PiForge Desktop.exe.
 Keep piforge.exe in the same folder. It is the background Rust engine.
@@ -20,15 +20,19 @@ If a selected device fails its checks, choose another device or Auto.
 
 The large count and graph estimate batch progress. Converted counts decimal
 positions formatted so far. Total saved counts checked digits across batches.
-Both timers show milliseconds below one minute. For example, 00:03.042
-means 3 seconds and 42 milliseconds. Time left estimates the current batch
-and adjusts as it runs.
+Timers automatically show ns, µs, ms, minutes and seconds or longer
+units. Batch elapsed covers the whole run. After completion the ETA becomes
+Compute time for the calculation stages. Hover over a time to see nanoseconds.
 
-Click Next batch to add the same number of digits. Continue automatically
-repeats this until switched off, a limit is reached or an error occurs.
+Change Next batch size, then click Next batch. After a 10M batch, entering
+25M adds another 25M digits and brings the saved total to 35M.
+Continue automatically repeats the chosen size. During a run, type a new
+size and click Apply or press Enter. Presets queue immediately. An unfinished
+edit pauses automatic continuation when the current batch ends.
 Switch it off to finish the active batch. Stop now interrupts the calculation.
-Completed checkpoints survive interruption. Next batch or Resume calculation
-reuses them. A session keeps its batch size and verification mode.
+Next batch or Resume calculation reuses completed checkpoints. Reopening a
+session restores the last completed size. Older fixed-size sessions work.
+After changing sizes, use PiForge 3.2 or later to reopen the session.
 
 Open folder shows the numbered text files. Each name gives the inclusive
 decimal positions it contains. Only the first batch starting at zero includes
