@@ -1,6 +1,20 @@
 #![deny(unsafe_code)]
 
 mod audit;
+mod checkpoint;
+mod range;
+#[allow(unsafe_code)]
+mod cuda;
+#[allow(unsafe_code)]
+mod swap;
+mod workspace;
+
+// NVIDIA Optimus high-performance preference. Compute selection also checks
+// vendor, hardware integration status, name and availability directly.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[no_mangle]
+pub static NvOptimusEnablement:u32=1;
 mod cli;
 mod engine;
 mod files;
@@ -9,14 +23,16 @@ mod gpu;
 mod progress;
 
 use cli::{Options, Target};
-use engine::{calculate, Formula};
+use engine::Formula;
 use progress::Progress;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 fn run(options: Options) -> Result<(), String> {
+    if options.plan {return workspace::plan(&options)}
     let Options {
         digits,
+        start, prefix, mut work, plan:_, gpu_name,
         target,
         verify,
         quiet,
@@ -24,8 +40,23 @@ fn run(options: Options) -> Result<(), String> {
         mode,
     } = options;
     let ui = Progress::new(!quiet);
+    let total=digits+start;
+    if let Some(name)=gpu_name {
+        gpu::select(&name)?;
+        ui.note(&format!("Requiring a dedicated NVIDIA GPU matching {name}"));
+    }
+    if total>1_000_000_000 && work.is_none(){
+        if matches!(target,Target::Benchmark){return Err("choose a benchmark of at most 1B places".into())}
+        work=Some("pi-work".into());
+    }
+    if (start>0 || prefix.is_some()) && digits==0 {return Err("request at least one new digit".into())}
     if let Target::Save(path) = &target {
         files::ensure_new(path)?;
+    }
+    let workspace=work.as_deref().map(|dir|workspace::Workspace::open(dir,total,verify||matches!(&target,Target::Check(_)),&ui)).transpose()?;
+    let job=engine::Job{skip:start,prefix:prefix.as_deref(),dir:workspace.as_ref().map(|w|w.dir.as_path())};
+    if start>0 {
+        ui.note(&format!("After {start} places. Work precision {total}."));
     }
     let mut builder = rayon::ThreadPoolBuilder::new();
     if threads != 0 {
@@ -41,7 +72,7 @@ fn run(options: Options) -> Result<(), String> {
 
     if let Target::Check(path) = &target {
         let file = files::open_check(path, digits)?;
-        let reference = calculate(Formula::Ramanujan, digits, &ui)?;
+        let reference = engine::run_job(Formula::Ramanujan,total,&ui,None,&job)?;
         ui.stage("Compare file with Ramanujan", 0, |_| {
             files::compare(file, reference.as_bytes())
         })?;
@@ -52,20 +83,22 @@ fn run(options: Options) -> Result<(), String> {
         return Ok(());
     }
 
-    let device = gpu::Accelerator::start(mode, digits, &ui)?;
+    let device = gpu::Accelerator::start(mode, total, &ui)?;
     if matches!(&target, Target::Benchmark) {
         return device
             .as_ref()
             .ok_or("no GPU for the benchmark")?
             .benchmark(digits, &ui);
     }
-    let text = engine::calculate_with(Formula::Chudnovsky, digits, &ui, device.as_ref())?;
+    let text = engine::run_job(Formula::Chudnovsky,total,&ui,device.as_ref(),&job)?;
     if let Some(gpu) = device {
         gpu.report(&ui);
+        if mode!=gpu::Mode::Auto {gpu.require_success()?;}
     }
-    ui.note("Arithmetic, decimal conversion and reference prefix passed.");
+    ui.note("Arithmetic and decimal checks passed.");
     if verify {
-        let other = calculate(Formula::Ramanujan, digits, &ui)?;
+        let independent=engine::Job{skip:start,prefix:None,dir:job.dir};
+        let other = engine::run_job(Formula::Ramanujan,total,&ui,None,if start==0 && prefix.is_some(){&job}else{&independent})?;
         files::compare(other.as_bytes(), text.as_bytes())
             .map_err(|e| format!("the two formulas disagree: {e}"))?;
         ui.note(&format!(
@@ -73,6 +106,10 @@ fn run(options: Options) -> Result<(), String> {
         ));
     }
 
+    if workspace.is_some() {
+        let (count,_,peak)=swap::stats();
+        ui.note(&format!("SSD mappings {count}, peak mapped {:.1} MiB, heap fallbacks {}",peak as f64/1048576.,swap::fallbacks()));
+    }
     match target {
         Target::Stdout => {
             let mut out = io::stdout().lock();

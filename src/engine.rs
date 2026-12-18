@@ -1,6 +1,6 @@
 //! Exact integer binary splitting and decimal certification. See MATH.md.
 use crate::{
-    audit,
+    audit, checkpoint,
     gpu::{self, Accelerator},
     progress::Progress,
 };
@@ -8,7 +8,8 @@ use malachite_base::num::arithmetic::traits::{DivMod, Pow, SqrtRem};
 use malachite_nz::natural::Natural;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-pub const MAX_DIGITS: u64 = 1_000_000_000;
+use std::path::{Path,PathBuf};
+pub const MAX_DIGITS: u64 = 10_000_000_000_000;
 const PREFIX: &str = include_str!("../reference/pi-1000.txt");
 const PARALLEL: u64 = 1_024;
 const BATCH: u64 = 64;
@@ -51,7 +52,7 @@ impl Formula {
                 },
             ),
         };
-        // MAX_DIGITS bounds k below 144 million even on the final retry.
+        // At 10T digits p < 32*(1.43e12)^3 for Ramanujan and 72*(7.15e11)^3 for Chudnovsky.
         // Only c*k^3 and p*(a+b*k) can exceed u128. Promote before overflow.
         let cube = if k == 0 { 1 } else { j * j * j };
         let q = if k == 0 {
@@ -59,7 +60,7 @@ impl Formula {
         } else {
             product(cube, c)
         };
-        let t = product(p, u128::from(a + b * k));
+        let t = product(p, u128::from(a) + u128::from(b) * j);
         Triple {
             p: Natural::from(p),
             q,
@@ -90,6 +91,19 @@ fn merge(
     parallel: bool,
     device: Option<&Accelerator>,
 ) -> Triple {
+    // Avoid four simultaneous large products and their scratch buffers.
+    // Drop each input immediately after its last use on the low-memory path.
+    if parallel && l.q.as_limbs_asc().len()+r.q.as_limbs_asc().len() >= (1<<23) {
+        let mut t=gpu::multiply(device,&l.t,&r.q);
+        drop(l.t);
+        let rhs=gpu::multiply(device,&l.p,&r.t);
+        drop(r.t);
+        if subtract {t-=rhs} else {t+=rhs}
+        let p=gpu::multiply(device,&l.p,&r.p);
+        drop((l.p,r.p));
+        let q=gpu::multiply(device,&l.q,&r.q);
+        return Triple{p,q,t}
+    }
     let ((mut t, rhs), (p, q)) = if parallel {
         rayon::join(
             || {
@@ -134,7 +148,7 @@ fn split(
         return f.leaf(lo);
     }
     let mid = lo + len / 2;
-    let (l, r) = if len >= PARALLEL {
+    let (l, r) = if (PARALLEL..4_194_304).contains(&len) {
         rayon::join(
             || split(f, lo, mid, counter, device),
             || split(f, mid, hi, counter, device),
@@ -171,96 +185,206 @@ fn scaled_root(f: Formula, w: u64) -> Result<(Natural, audit::Residues), String>
     Ok((s, check))
 }
 
-fn attempt(
+// Each tile and each completed prefix is an exact interval. A saved prefix
+// can be combined with a suffix of any length, including odd boundaries.
+struct Tiles<'a> {
+    dir: &'a Path,
     f: Formula,
-    d: u64,
-    guard: u64,
-    ui: &Progress,
-    device: Option<&Accelerator>,
-) -> Result<Option<String>, String> {
-    let w = d + guard;
-    let n = f.terms(w);
-    let label = format!("{f:?}  {n} terms");
-    let sum = ui.stage(&label, units(n), |counter| {
-        let sum = split(f, 0, n, counter, device);
-        if n <= BATCH {
-            counter.store(units(n), Relaxed);
-        }
-        sum
-    });
+    size:u64,
+    device: Option<&'a Accelerator>,
+    paths: Vec<PathBuf>,
+    hits:usize,
+}
 
-    let (checks, root) = ui.stage("Check series and compute square root", 0, |_| {
-        rayon::join(|| audit::series(f, n, &sum), || scaled_root(f, w))
-    });
-    let checks = checks?;
-    let (root, root_check) = root?;
-    let Triple { p, q, t } = sum;
-    drop(p);
-    let (y, digest) = ui.stage("Scale, divide and check remainders", 0, |_| {
-        let (num, den) = match f {
-            Formula::Chudnovsky => (
-                gpu::multiply(device, &(root * Natural::from(426_880u32)), &q),
-                t,
-            ),
-            Formula::Ramanujan => (root * Natural::from(9801u32) * q, t * Natural::from(40u8)),
+impl Tiles<'_> {
+    fn compute(&mut self,lo:u64,hi:u64,done:&AtomicU64)->Result<Triple,String>{
+        let len=hi-lo;
+        if len>self.size {
+            let mid=lo+len/2;
+            let left=self.compute(lo,mid,done)?;
+            let right=self.compute(mid,hi,done)?;
+            let minus=self.f==Formula::Chudnovsky && (mid-lo)%2==1;
+            let result=merge(left,right,minus,len>=4*PARALLEL,self.device);
+            done.fetch_add(len,Relaxed);
+            return Ok(result)
+        }
+        let path=self.dir.join(format!("{:?}-{lo}-{hi}.part",self.f));
+        let sum=if path.try_exists().map_err(|e|e.to_string())?{
+            let v=checkpoint::load_range(&path,self.f,lo,hi)?;
+            self.hits+=1;
+            done.fetch_add(units(len),Relaxed);
+            v
+        }else{
+            let v=split(self.f,lo,hi,done,self.device);
+            if len<=BATCH {done.fetch_add(units(len),Relaxed);}
+            checkpoint::save_range(&path,self.f,lo,hi,&v)?;
+            v
         };
-        let (y, rem) = num.div_mod(&den);
-        let digest = audit::division(f, checks, root_check, &den, &y, &rem)?;
-        Ok::<_, String>((y, digest))
-    })?;
+        self.paths.push(path);
+        Ok(sum)
+    }
+}
 
-    ui.stage("Convert and certify decimal digits", 0, |_| {
-        let mut raw = y.to_string();
+#[derive(Default)]
+pub struct Job<'a> {
+    pub skip:u64,
+    pub prefix:Option<&'a Path>,
+    pub dir:Option<&'a Path>,
+}
+
+fn series(f:Formula,n:u64,dir:Option<&Path>,device:Option<&Accelerator>,ui:&Progress)
+    ->Result<(Triple,audit::SumCheck),String>{
+    let Some(dir)=dir else{
+        let sum=ui.stage(&format!("{f:?}  {n} terms"),units(n),|done|{
+            let out=split(f,0,n,done,device);
+            if n<=BATCH{done.store(units(n),Relaxed)}
+            out
+        });
+        let checks=ui.stage("Audit binary splitting",0,|_|audit::series(f,n,&sum))?;
+        return Ok((sum,checks))
+    };
+    let state=dir.join(format!("{f:?}.pfc"));
+    let mut lo=0;
+    let mut old=None;
+    if state.try_exists().map_err(|e|e.to_string())? {
+        let saved=checkpoint::inspect(&state,f)?;
+        if saved>f.terms(MAX_DIGITS+256) || saved>n.saturating_mul(2).max(256){
+            return Err("checkpoint is much larger than this target. Choose another workspace".into());
+        }
+        let (count,sum)=ui.stage("Read and verify checkpoint",0,|_|checkpoint::load(&state,f,saved))?;
+        ui.note(&format!("Reusing {count} {f:?} terms. {} new terms.",n.saturating_sub(count)));
+        if count>=n {
+            let checks=ui.stage("Recheck saved series",0,|_|audit::series(f,count,&sum))?;
+            return Ok((sum,checks))
+        }
+        lo=count;
+        old=Some(sum);
+    }
+    let len=n-lo;
+    // At most a few hundred thousand terms per recoverable tile for large runs.
+    let mut tiles=Tiles{dir,f,device,size:len.div_ceil(8).clamp(8192,524288),paths:vec![],hits:0};
+    let tail=ui.stage(&format!("{f:?}  {len} new terms"),units(len),|done| tiles.compute(lo,n,done))?;
+    if tiles.hits>0 {ui.note(&format!("Reused {} completed tiles",tiles.hits))}
+    let sum=if let Some(left)=old {
+        ui.stage("Combine saved prefix and new terms",0,|_|merge(left,tail,
+            f==Formula::Chudnovsky && lo%2==1,true,device))
+    }else{tail};
+    let checks=ui.stage("Audit binary splitting",0,|_|audit::series(f,n,&sum))?;
+    ui.stage("Commit verified checkpoint",0,|_|checkpoint::save(&state,f,n,&sum))?;
+    // Only remove the exact tiles we created or validated, after a durable save.
+    for p in tiles.paths { if std::fs::remove_file(&p).is_err(){ui.note("Unused checkpoint tile retained.");} }
+    Ok((sum,checks))
+}
+
+fn pass(f:Formula,d:u64,guard:u64,ui:&Progress,device:Option<&Accelerator>,job:&Job<'_>)
+    ->Result<Option<String>,String>{
+    let w=d+guard;
+    let n=f.terms(w);
+    let (sum,mut checks)=series(f,n,job.dir,device,ui)?;
+    let Triple{p,mut q,mut t}=sum;
+    drop(p);
+    let reduce=||checks.shorten(&mut q,&mut t,w);
+    let (reduced,root)=ui.stage("Reduce ratio and compute square root",0,|_|{
+        rayon::join(reduce,||scaled_root(f,w))
+    });
+    reduced?;
+    let (root,root_check)=root?;
+    let places=d-job.skip;
+    let width=places+guard;
+    let slice=job.skip!=0 || job.prefix.is_some();
+    let division=ui.stage("Scale, divide and verify",0,|_|->Result<Option<_>,String>{
+        let (num,den)=match f {
+            Formula::Chudnovsky=>(gpu::multiply(device,&(root*Natural::from(426_880u32)),&q),t),
+            Formula::Ramanujan=>(root*Natural::from(9801u32)*&q,t*Natural::from(40u8)),
+        };
+        drop(q);
+        let mut num=num;
+        let mut known=None;
+        if let Some(path)=job.prefix {
+            // A known prefix supplies the high quotient. Its exact residual
+            // must be nonnegative and the entire missing quotient must fit.
+            let mut file=crate::range::Prefix::open(path,Some(job.skip))?;
+            let prefix=file.integer()?;
+            let scale=Natural::from(10u8).pow(width);
+            let high=gpu::multiply(device,&prefix,&scale);
+            let part=gpu::multiply(device,&den,&high);
+            if part>num {
+                if part-num<=den {return Ok(None)}
+                return Err("prefix mismatch: supplied digits are above pi".into())
+            }
+            num-=part;
+            known=Some((high,scale));
+        }
+        let (mut y,rem)=num.div_mod(&den);
+        let mut digest=if let Some((high,scale))=known {
+            if y>=scale {
+                if y==scale {return Ok(None)}
+                return Err("prefix mismatch: supplied digits are below pi".into())
+            }
+            let full=high+&y;
+            audit::division(f,checks,root_check,&den,&full,&rem)?;
+            audit::Residues::big(&y)
+        }else{
+            audit::division(f,checks,root_check,&den,&y,&rem)?
+        };
+        drop((den,rem));
+        if slice && job.prefix.is_none(){
+            let scale=Natural::from(10u8).pow(width);
+            let (head,tail)=y.div_mod(&scale);
+            let r=audit::Residues::big(&tail);
+            if audit::Residues::big(&head)*audit::Residues::new(10).pow(width)+r!=digest{
+                return Err("decimal offset check failed".into())
+            }
+            y=tail;
+            digest=r;
+        }
+        Ok(Some((y,digest)))
+    })?;
+    let Some((y,digest))=division else{return Ok(None)};
+    ui.stage("Convert and certify digits",0,|_| {
+        let mut raw=if slice {format!("{:0width$}",y,width=width as usize)} else {y.to_string()};
         drop(y);
-        if raw.len() != w as usize + 1 || !raw.starts_with('3') {
-            return Err("unexpected length or integer part".into());
+        let end=places as usize+usize::from(!slice);
+        if raw.len()!=end+guard as usize || (!slice && !raw.starts_with('3')){
+            return Err("unexpected result length or integer part".into())
         }
-        audit::decimal(raw.as_bytes(), digest)?;
-        let end = d as usize + 1;
-        let tail = &raw.as_bytes()[end..];
-        // The exact floor at scale 10^w is in [y - 1, y + 1]. Discard
-        // guards only when all three possibilities have the same prefix.
-        if tail.iter().all(|&x| x == b'0') || tail.iter().all(|&x| x == b'9') {
-            return Ok(None);
-        }
+        audit::decimal(raw.as_bytes(),digest)?;
+        let tail=&raw.as_bytes()[end..];
+        if tail.iter().all(|&x|x==b'0') || tail.iter().all(|&x|x==b'9'){return Ok(None)}
         raw.truncate(end);
-        if d != 0 {
-            raw.insert(1, '.');
-        }
-        let prefix = PREFIX.trim_end();
-        let count = raw.len().min(prefix.len());
-        if raw[..count] != prefix[..count] {
-            return Err("result disagrees with the MPFR reference prefix".into());
+        if !slice && d!=0 {raw.insert(1,'.')}
+        let reference=PREFIX.trim_end();
+        let pos=if slice {job.skip as usize+2}else{0};
+        if pos<reference.len() {
+            let count=raw.len().min(reference.len()-pos);
+            if raw[..count]!=reference[pos..pos+count] {return Err("MPFR reference mismatch".into())}
         }
         raw.push('\n');
         Ok(Some(raw))
     })
 }
 
-pub fn calculate(f: Formula, d: u64, ui: &Progress) -> Result<String, String> {
-    calculate_with(f, d, ui, None)
+#[cfg(test)]
+fn attempt(f:Formula,d:u64,guard:u64,ui:&Progress,device:Option<&Accelerator>)->Result<Option<String>,String>{
+    pass(f,d,guard,ui,device,&Job::default())
 }
 
-pub fn calculate_with(
-    f: Formula,
-    d: u64,
-    ui: &Progress,
-    device: Option<&Accelerator>,
-) -> Result<String, String> {
-    if d > MAX_DIGITS {
-        return Err(format!("maximum supported decimal count is {MAX_DIGITS}"));
-    }
-    for guard in [16, 32, 64, 128, 256] {
-        if let Some(text) = attempt(f, d, guard, ui, device)? {
-            return Ok(text);
-        }
-        if guard < 256 {
-            ui.note("Uncertain last digit. Retrying with more guard digits.");
-        }
-    }
-    Err("could not certify the last digit after five attempts".into())
+pub fn calculate(f:Formula,d:u64,ui:&Progress)->Result<String,String> {
+    calculate_with(f,d,ui,None)
 }
 
+pub fn calculate_with(f:Formula,d:u64,ui:&Progress,device:Option<&Accelerator>)->Result<String,String>{
+    run_job(f,d,ui,device,&Job::default())
+}
+
+pub fn run_job(f:Formula,d:u64,ui:&Progress,device:Option<&Accelerator>,job:&Job<'_>)->Result<String,String>{
+    if d>MAX_DIGITS || job.skip>d {return Err("precision outside supported range".into())}
+    for guard in [16,32,64,128,256]{
+        if let Some(result)=pass(f,d,guard,ui,device,job)? {return Ok(result)}
+        if guard<256 {ui.note("Ambiguous boundary. Retrying with more guard digits.")}
+    }
+    Err("unable to certify boundary or supplied prefix".into())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

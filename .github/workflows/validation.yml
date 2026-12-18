@@ -20,10 +20,11 @@ jobs:
           name: Rust-build-lock
           path: Cargo.lock
       - run: cargo fmt --all
-      - run: cargo check --locked --tests
       - uses: actions/upload-artifact@v6
         with:
           name: formatted
           path: |
             src/*.rs
             tests/*.rs
+            build.rs
+      - run: cargo check --locked --tests

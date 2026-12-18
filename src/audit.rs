@@ -11,7 +11,7 @@ const N: u64 = 1_000_000_009;
 pub(crate) struct Residues(u64, u64);
 
 impl Residues {
-    fn new(v: u64) -> Self {
+    pub(crate) fn new(v: u64) -> Self {
         Self(v % M, v % N)
     }
 
@@ -23,7 +23,7 @@ impl Residues {
         })
     }
 
-    fn pow(mut self, mut exp: u64) -> Self {
+    pub(crate) fn pow(mut self, mut exp: u64) -> Self {
         let mut result = Self::new(1);
         while exp > 0 {
             if exp & 1 == 1 {
@@ -78,7 +78,7 @@ pub(crate) fn series(f: Formula, n: u64, got: &Triple) -> Result<SumCheck, Strin
         let qk = R::new(c) * i * i * i;
         p = p * pk;
         q = q * qk;
-        let term = p * R::new(a + b * k);
+        let term = p * (R::new(a) + R::new(b) * i);
         let negative = f == Formula::Chudnovsky && k % 2 != 0;
         t = t * qk + if negative { -term } else { term };
     }
@@ -86,6 +86,31 @@ pub(crate) fn series(f: Formula, n: u64, got: &Triple) -> Result<SumCheck, Strin
         return Err("series failed the modular check".into());
     }
     Ok(SumCheck { q, t })
+}
+
+// After discarding low words for the final ratio, independently verify
+// that each original integer is exactly high * 2^bits + low.
+impl SumCheck {
+    pub fn shorten(&mut self, q:&mut Natural, t:&mut Natural, w:u64)->Result<(),String>{
+        let keep = (w * 3322).div_ceil(64000) as usize + 2;
+        let drop_words = q.as_limbs_asc().len().saturating_sub(keep);
+        if drop_words==0 {return Ok(())}
+        let base = R::new(2).pow(64 * drop_words as u64);
+        let trim=|v:&mut Natural, expected:&mut R|->Result<(),String>{
+            if v.as_limbs_asc().len()<=drop_words {return Err("short denominator".into())}
+            let (low,high)=v.as_limbs_asc().split_at(drop_words);
+            let radix=R::new(2).pow(64);
+            let rest=low.iter().rev().fold(R::new(0),|a,&b|a*radix+R::new(b));
+            let top=Natural::from_limbs_asc(high);
+            let check=R::big(&top);
+            if check*base+rest!=*expected {return Err("precision reduction failed".into())}
+            *v=top;
+            *expected=check;
+            Ok(())
+        };
+        trim(q,&mut self.q)?;
+        trim(t,&mut self.t)
+    }
 }
 
 pub(crate) fn root(f: Formula, w: u64, s: &Natural, rem: &Natural) -> Result<R, String> {

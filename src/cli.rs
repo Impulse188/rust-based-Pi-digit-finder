@@ -1,30 +1,40 @@
-use crate::{engine::MAX_DIGITS, gpu::Mode};
+use crate::{engine::MAX_DIGITS, gpu::Mode, range::{parse_count, Prefix}};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 const HELP: &str = "\
-PiForge 1.0  |  Calculate and check the decimal digits of pi
+PiForge  |  Calculate and check the decimal digits of pi
 
   piforge                               Interactive mode
   piforge DIGITS [-o FILE | --stdout] [--verify] [--gpu | --cpu] [--threads N] [--quiet]
+  piforge DIGITS [--start COUNT] [--prefix FILE] [--work-dir DIR] [--plan]
   piforge DIGITS --check FILE [--threads N] [--quiet]
   piforge DIGITS --benchmark [--threads N]
 
-DIGITS counts places after the decimal point. Examples: 50, 100_000, 500k, 1m
+DIGITS counts new decimal places. Examples: 50, 100_000, 500k, 1m, 1B, 3.14T
 The result is truncated. The default file is pi-DIGITS.txt in this folder.
 
+      --start COUNT   Skip COUNT fractional digits. Write only new digits and LF.
+      --prefix FILE   Check existing digits (3. followed by digits). Infer start.
+      --work-dir DIR  Keep disk state here and resume reusable work automatically.
+      --resume DIR    Alias for --work-dir.
+      --plan          Estimate resources without computing digits.
   -o, --output FILE   Write a new file and read it back. Never overwrite.
       --stdout        Send just the digits and one newline to standard output.
       --verify        Also recompute every digit with Ramanujan's formula.
       --check FILE    Check an existing file with Ramanujan's formula.
       --benchmark     Compare CPU and NVIDIA runs without writing a file.
-      --gpu           Require NVIDIA OpenCL and try eligible large products.
-      --cpu           Disable automatic NVIDIA testing at 1m places and up.
+      --gpu           Require NVIDIA acceleration. Prefer CUDA, then OpenCL.
+      --cuda          Require a dedicated NVIDIA GPU through native CUDA.
+      --gpu-name 5080 Require a matching dedicated GPU, for instance RTX 5080.
+      --cpu           Use the CPU alone.
   -j, --threads N     Use 1 to 256 workers. The default uses available CPUs.
   -q, --quiet         Hide progress and success messages.
   -h, --help          Show this help.
   -V, --version       Show the version.
 
+  piforge 100 --start 1B --work-dir pi-work --plan
+  piforge 100 --prefix pi-1000000.txt --resume pi-work
   piforge 1m --verify
   piforge 1m --check pi-1000000.txt
   piforge 50 --stdout --quiet";
@@ -40,39 +50,32 @@ pub enum Target {
 #[derive(Debug)]
 pub struct Options {
     pub digits: u64,
+    pub start: u64,
+    pub prefix: Option<PathBuf>,
+    pub work: Option<PathBuf>,
+    pub plan: bool,
     pub target: Target,
     pub verify: bool,
     pub quiet: bool,
     pub threads: usize,
     pub mode: Mode,
+    pub gpu_name: Option<String>,
 }
 
 fn precision(input: &str) -> Result<u64, String> {
-    let value = input.trim();
-    let (core, factor) = match value.as_bytes().last() {
-        Some(b'k' | b'K') => (&value[..value.len() - 1], 1_000),
-        Some(b'm' | b'M') => (&value[..value.len() - 1], 1_000_000),
-        _ => (value, 1),
-    };
-    if core.is_empty()
-        || core.starts_with('_')
-        || core.ends_with('_')
-        || core.contains("__")
-        || !core.bytes().all(|b| b.is_ascii_digit() || b == b'_')
-    {
-        return Err("use a whole number of decimal places, such as 1000, 250k or 1m".into());
+    let count = parse_count(input)?;
+    if count > MAX_DIGITS {
+        return Err(format!("decimal count exceeds {MAX_DIGITS}"));
     }
-    let d = core
-        .replace('_', "")
-        .parse::<u64>()
-        .ok()
-        .and_then(|n| n.checked_mul(factor))
-        .filter(|&n| n <= MAX_DIGITS);
-    d.ok_or_else(|| format!("decimal count must be between 0 and {MAX_DIGITS}"))
+    Ok(count)
 }
 
-fn default_path(d: u64) -> PathBuf {
-    PathBuf::from(format!("pi-{d}.txt"))
+fn default_path(d: u64, start: u64, has_prefix: bool) -> PathBuf {
+    if start != 0 || has_prefix {
+        PathBuf::from(format!("pi-after-{start}-next-{d}.txt"))
+    } else {
+        PathBuf::from(format!("pi-{d}.txt"))
+    }
 }
 
 fn ask(prompt: &str) -> Result<String, String> {
@@ -92,16 +95,50 @@ fn ask(prompt: &str) -> Result<String, String> {
 fn interactive() -> Result<Options, String> {
     eprintln!("PiForge   |   Decimal digits of pi\n");
     let digits = loop {
-        let input = ask("Decimal places (1000, 100k, 1m) [100000]: ")?;
+        let input = ask("New decimal places (1000, 1m, 1B) [100000]: ")?;
         match precision(if input.is_empty() { "100000" } else { &input }) {
             Ok(d) => break d,
             Err(e) => eprintln!("{e}"),
         }
     };
-    let mut path = default_path(digits);
+    let mut args = vec![digits.to_string()];
+    let start = ask("Skip how many decimal places? Enter for none or infer from a file: ")?;
+    if !start.is_empty() {
+        args.extend(["--start".to_owned(), start]);
+    }
+    let prefix = ask("Existing prefix file to verify [none]: ")?;
+    if !prefix.is_empty() {
+        args.extend(["--prefix".to_owned(), prefix.trim_matches('"').to_owned()]);
+    }
+    let mut options = parse(args.into_iter())?.ok_or("missing calculation options")?;
+    let total = options.start + digits;
+    let work = ask(if total > 1_000_000_000 {
+        "Disk workspace to create or resume [pi-work]: "
+    } else {
+        "Disk workspace to create or resume [none]: "
+    })?;
+    if !work.is_empty() {
+        options.work = Some(PathBuf::from(work.trim_matches('"')));
+    } else if total > 1_000_000_000 {
+        options.work = Some(PathBuf::from("pi-work"));
+    }
+    let planning = ask("Only estimate resources without computing? [y/N]: ")?;
+    if matches!(planning.to_ascii_lowercase().as_str(), "y" | "yes") {
+        options.plan = true;
+        return Ok(options);
+    }
+    let mut path = default_path(digits, options.start, options.prefix.is_some());
     let mut check = false;
     while path.try_exists().map_err(|e| e.to_string())? {
         eprintln!("{} already exists.", path.display());
+        if options.start != 0 || options.prefix.is_some() {
+            let input = ask("Enter a new output filename: ")?;
+            if input.is_empty() {
+                return Err("a new filename is required".into());
+            }
+            path = PathBuf::from(input);
+            continue;
+        }
         let input = ask("Press Enter to verify it, or type a new filename: ")?;
         if input.is_empty() {
             check = true;
@@ -128,20 +165,29 @@ fn interactive() -> Result<Options, String> {
     } else {
         Target::Save(path)
     };
-    Ok(Options {
-        digits,
-        target,
-        verify,
-        quiet: false,
-        threads: 0,
-        mode: Mode::Auto,
-    })
+    if !check {
+        let choice=ask("Compute device [Enter = auto, 1 = RTX 5080 CUDA, 2 = CPU]: ")?;
+        match choice.trim(){
+            ""|"0"=>{},
+            "1"=>{options.mode=Mode::Cuda;options.gpu_name=Some("5080".into())},
+            "2"=>options.mode=Mode::Cpu,
+            _=>return Err("invalid device choice".into())
+        }
+    }
+    options.target = target;
+    options.verify = verify;
+    Ok(options)
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let mut args = args;
     let mut count = None;
+    let mut offset = None;
+    let mut prefix: Option<PathBuf> = None;
+    let mut work: Option<PathBuf> = None;
+    let mut plan = false;
     let mut mode = Mode::Auto;
+    let mut gpu_name=None;
     let mut target = None;
     let (mut verify, mut quiet, mut threads) = (false, false, 0);
     while let Some(arg) = args.next() {
@@ -155,11 +201,31 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
                 return Ok(None);
             }
             "--verify" => verify = true,
-            "--gpu" | "--cpu" => {
-                if mode != Mode::Auto {
-                    return Err("supply only one of --gpu and --cpu".into());
+            "--plan" => plan = true,
+            "--start" => {
+                if offset.is_some() {
+                    return Err("supply --start only once".into());
                 }
-                mode = if arg == "--gpu" {
+                offset = Some(precision(&args.next().ok_or("--start requires a count")?)?);
+            }
+            "--prefix" | "--work-dir" | "--resume" => {
+                let dest = if arg == "--prefix" { &mut prefix } else { &mut work };
+                if dest.is_some() {
+                    return Err(format!("duplicate path option {arg}"));
+                }
+                let path = args.next().filter(|s| !s.is_empty() && !s.starts_with('-'))
+                    .ok_or_else(|| format!("{arg} requires a path"))?;
+                *dest = Some(path.into());
+            }
+            "--gpu-name" => {
+                if gpu_name.is_some(){return Err("duplicate GPU name".into())}
+                gpu_name=Some(args.next().filter(|x|!x.trim().is_empty()&&!x.starts_with('-')).ok_or("give a GPU model after --gpu-name")?);
+            }
+            "--gpu" | "--cuda" | "--cpu" => {
+                if mode != Mode::Auto {
+                    return Err("use just one of --cuda, --gpu and --cpu".into());
+                }
+                mode = if arg=="--cuda" {Mode::Cuda} else if arg == "--gpu" {
                     Mode::Nvidia
                 } else {
                     Mode::Cpu
@@ -203,14 +269,33 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
         }
     }
     let digits = count.ok_or("supply the number of decimal places. See --help")?;
-    let target = target.unwrap_or_else(|| Target::Save(default_path(digits)));
-    if matches!(&target, Target::Benchmark) {
-        if mode != Mode::Auto || verify {
-            return Err("use --benchmark without --cpu, --gpu or --verify".into());
-        }
-        mode = Mode::Nvidia;
+    if matches!(&target, Some(Target::Benchmark)) && (work.is_some() || plan) {
+        return Err("--benchmark cannot use a disk workspace or --plan".into());
     }
-    if mode == Mode::Nvidia && matches!(&target, Target::Check(_)) {
+    if matches!(&target, Some(Target::Check(_) | Target::Benchmark))
+        && (prefix.is_some() || offset.is_some())
+    {
+        return Err("--start and --prefix are for calculating new digits only".into());
+    }
+    let start = match &prefix {
+        Some(path) => Prefix::open(path, offset)?.digits(),
+        None => offset.unwrap_or(0),
+    };
+    if start > MAX_DIGITS - digits {
+        return Err(format!("the offset plus new digits exceeds {MAX_DIGITS}"));
+    }
+    let target = target.unwrap_or_else(|| Target::Save(default_path(digits, start, prefix.is_some())));
+    if matches!(&target, Target::Benchmark) {
+        if mode == Mode::Cpu || verify {
+            return Err("use --benchmark without --cpu or --verify".into());
+        }
+        if mode==Mode::Auto {mode = Mode::Nvidia;}
+    }
+    if gpu_name.is_some(){
+        if mode==Mode::Cpu {return Err("--gpu-name conflicts with --cpu".into())}
+        if mode==Mode::Auto {mode=Mode::Nvidia}
+    }
+    if matches!(mode,Mode::Nvidia|Mode::Cuda) && matches!(&target, Target::Check(_)) {
         return Err("--check always uses the CPU. Omit --gpu".into());
     }
     if verify && matches!(&target, Target::Check(_)) {
@@ -218,11 +303,16 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
     }
     Ok(Some(Options {
         digits,
+        start,
+        prefix,
+        work,
+        plan,
         target,
         verify,
         quiet,
         threads,
         mode,
+        gpu_name,
     }))
 }
 
@@ -258,13 +348,13 @@ mod tests {
             "k",
             "-3",
             "+3",
-            "1.5m",
+            "1.0000001m",
             "1e6",
             "_9",
             "1__2",
             "99_",
             "1,5m",
-            "1001m",
+            "10.1T",
             "18446744073709551616",
             "18446744073709551615k",
         ] {
@@ -273,8 +363,36 @@ mod tests {
     }
 
     #[test]
+    fn offsets_workspaces_and_plans() {
+        let args = "1m --start 3.14T --resume disk --plan";
+        let opts = parse(args.split_whitespace().map(String::from)).unwrap().unwrap();
+        assert_eq!(opts.start, 3_140_000_000_000);
+        assert_eq!(opts.digits, 1_000_000);
+        assert_eq!(opts.work, Some(PathBuf::from("disk")));
+        assert!(opts.plan);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("known.txt");
+        std::fs::write(&file, b"3.14159\n").unwrap();
+        let path = file.to_str().unwrap();
+        let args = ["1", "--prefix", path].into_iter().map(String::from);
+        let opts = parse(args).unwrap().unwrap();
+        assert_eq!(opts.start, 5);
+        assert_eq!(opts.prefix.as_ref(), Some(&file));
+        let args = ["1", "--prefix", path, "--start", "6"].into_iter().map(String::from);
+        assert!(parse(args).is_err());
+    }
+
+    #[test]
     fn rejects_conflicts_and_missing_values() {
         for s in [
+            "10 --benchmark --work-dir dir",
+            "1 --benchmark --start 0",
+            "1 --start 2 --check known",
+            "1 --start 10T",
+            "1 --start 1 --start 2",
+            "1 --work-dir x --resume y",
+            "1 --prefix --plan",
+            "1 --start",
             "10 --benchmark --cpu",
             "10 --benchmark -o bad",
             "10 --gpu --cpu",

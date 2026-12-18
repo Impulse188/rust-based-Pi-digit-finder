@@ -1,13 +1,14 @@
-name: PiForge Windows
+name: PiForge 2 Windows
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, v2]
     paths:
       - 'src/**'
       - 'tests/**'
       - 'reference/**'
       - 'Cargo.*'
+      - build.rs
       - '*.cmd'
       - 'QuickStart.txt'
       - '.github/workflows/windows.yml'
@@ -29,6 +30,8 @@ jobs:
           rustup default stable
           rustc -Vv
           cargo -V
+      - name: Check Rust for Windows
+        run: cargo check --locked --tests
       - name: Compile and test both formulas through one million places
         run: cargo test --locked --release -- --include-ignored
       - name: Build optimized Windows executable
@@ -49,7 +52,7 @@ jobs:
           (Get-FileHash -Algorithm SHA256 dist/piforge.exe).Hash
       - uses: actions/upload-artifact@v6
         with:
-          name: PiForge-Windows-x64
+          name: PiForge-2-Windows-x64
           path: dist/
           if-no-files-found: error
 
@@ -67,7 +70,7 @@ jobs:
       - name: Exercise the same kernels via PoCL and compare 100,000 places
         env:
           PIFORGE_TEST_OPENCL: cpu
-        run: cargo test --locked --release --bin piforge gpu::tests -- --nocapture
+        run: cargo test --locked --release --bin piforge -- --nocapture
       - name: Compare a ten-million-place CPU run to the directed MPFR reference
         run: |
           cargo run --locked --release -- 10m --cpu -o pi-10000000.txt
