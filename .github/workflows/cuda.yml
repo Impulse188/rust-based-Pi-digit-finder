@@ -1,0 +1,26 @@
+name: Compile NVIDIA kernels
+on:
+  workflow_dispatch:
+  push:
+    branches: [v2, main]
+    paths: ['src/cuda.cu', 'src/compile_cuda.py', 'src/ntt.cl', '.github/workflows/cuda.yml', 'src/cuda.ptx']
+permissions:
+  contents: read
+jobs:
+  ptx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compile and validate embedded PTX
+        run: |
+          python3 -m pip install --target /tmp/piforge-cuda nvidia-cuda-nvrtc-cu12==12.4.127 nvidia-cuda-nvcc-cu12==12.4.131
+          chmod +x /tmp/piforge-cuda/nvidia/cuda_nvcc/bin/ptxas
+          PIFORGE_CUDA_PACKAGES=/tmp/piforge-cuda python3 src/compile_cuda.py
+          if git ls-files --error-unmatch src/cuda.ptx >/dev/null 2>&1; then git diff --exit-code src/cuda.ptx; fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: piforge-ptx
+          path: src/cuda.ptx
