@@ -49,6 +49,8 @@ namespace PiForge
             Check(Desktop.ComputeTime(9870600) == "9,870.600 µs" && Desktop.ComputeTime(99999999) == "99,999.999 µs"
                 && Desktop.ComputeTime(100000000) == "100.000 ms" && Desktop.ComputeTime(800) == "800 ns",
                 "Show short compute times to the reported nanosecond");
+            Check(Desktop.Clock(.0710489) == "71.048 ms" && Desktop.AxisTime(.0710489, .0710489) == "71.048ms"
+                && Desktop.AxisTime(59.9999, 59.9999) == "59.999s", "Graph endpoint agrees with the elapsed clock");
             Check(Desktop.Clock(59.9999999) == "00:59.999" && Desktop.Clock(60) == "01:00"
                 && Desktop.Clock(61.75) == "01:01" && Desktop.Clock(3600) == "1:00:00", "Minute and hour transitions");
             d.Running = true;

@@ -616,6 +616,18 @@ namespace PiForge
             canvas.Children.Add(block);
         }
 
+        internal static string AxisTime(double t, double span)
+        {
+            if (span >= 60) return Clock(t, false);
+            // Use completed units as the stopwatch does. Rounding the graph
+            // independently can put its endpoint a microsecond ahead.
+            decimal scale = span < .000001 ? 1000000000m : span < .001 ? 1000000m : span < 1 ? 1000m : 1m;
+            string unit = span < .000001 ? "ns" : span < .001 ? "µs" : span < 1 ? "ms" : "s";
+            decimal resolution = span < .000001 ? 1m : 1000m;
+            decimal value = Decimal.Truncate((decimal)t * scale * resolution) / resolution;
+            return value.ToString("0.###", En) + unit;
+        }
+
         void Draw()
         {
             var plot = U<Canvas>("Plot");
@@ -638,10 +650,7 @@ namespace PiForge
                 double left = x + w * i / 4;
                 double t = span * i / 4;
                 if (!empty || i == 0) {
-                    double scale = span < .000001 ? 1e9 : span < .001 ? 1e6 : span < 1 ? 1000 : 1;
-                    string unit = span < .000001 ? "ns" : span < .001 ? "µs" : span < 1 ? "ms" : "s";
-                    string label = span < 60 ? (t * scale).ToString("0.###", En) + unit : Clock(t, false);
-                    Label(plot, label, left, top + h + 7, i == 4 ? 1 : .5);
+                    Label(plot, AxisTime(t, span), left, top + h + 7, i == 4 ? 1 : .5);
                 }
             }
             if (empty) return;
