@@ -1,0 +1,23 @@
+[package]
+name = "piforge"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.90"
+description = "Parallel calculation and verification of decimal digits of pi"
+publish = false
+
+[dependencies]
+malachite-base = "=0.9.1"
+malachite-nz = "=0.9.1"
+rayon = "1.10"
+tempfile = "3.15"
+
+[dev-dependencies]
+sha2 = "0.10"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.release.package.piforge]
+overflow-checks = true

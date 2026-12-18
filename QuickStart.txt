@@ -1,0 +1,20 @@
+PiForge 1.0 for Windows x64
+
+Extract all files together. Double-click Start PiForge.cmd and enter the
+number of decimal places. For example, 1m means 1,000,000 places.
+Choose Y to check all digits using a second formula. This adds time.
+The default result is pi-1000000.txt in the extracted folder for 1m.
+If the file already exists, press Enter when prompted to verify it.
+
+You can also use PowerShell in this folder.
+
+  .\piforge.exe 50 --stdout --quiet
+  .\piforge.exe 1m --verify
+  .\piforge.exe 1m --check pi-1000000.txt
+  .\piforge.exe 500k --threads 4 -o sample.txt
+  .\piforge.exe --help
+
+The count excludes the leading 3. PiForge truncates the decimal expansion.
+Each file has one LF newline. Editing or resaving may alter the bytes.
+Keep the extracted folder writable. Large computations need extra memory.
+Progress percentages refer to series work. The other stages show elapsed time.

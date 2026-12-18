@@ -1,0 +1,59 @@
+name: PiForge Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'reference/**'
+      - 'Cargo.*'
+      - '*.cmd'
+      - 'QuickStart.txt'
+      - '.github/workflows/windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select stable Rust
+        shell: pwsh
+        run: |
+          rustup default stable
+          rustc -Vv
+          cargo -V
+      - name: Compile and test both formulas through one million places
+        run: cargo test --release -- --include-ignored
+      - name: Build optimized Windows executable
+        run: cargo build --release --locked
+      - name: Verify the release executable against MPFR
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\target\release\piforge.exe 1m --verify
+          if ($LASTEXITCODE -ne 0) { throw "Calculation failed" }
+          $digest = (Get-FileHash -Algorithm SHA256 pi-1000000.txt).Hash
+          Write-Host "Million-place SHA-256 $digest"
+          if ($digest -ne "b50ea720602439dcb8a56265b75fadfa4d0a0fbd46d9705693dde14b8a053fb0") { throw "MPFR mismatch" }
+          .\target\release\piforge.exe 1m --check pi-1000000.txt
+          if ($LASTEXITCODE -ne 0) { throw "File check failed" }
+          New-Item -ItemType Directory -Path dist
+          Copy-Item -Path "target/release/piforge.exe","Start PiForge.cmd","QuickStart.txt" -Destination dist
+          (Get-FileHash -Algorithm SHA256 dist/piforge.exe).Hash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PiForge-Windows-x64
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rust-build-lock
+          path: Cargo.lock
+          if-no-files-found: error
