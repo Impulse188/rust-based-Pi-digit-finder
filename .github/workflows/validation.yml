@@ -1,0 +1,29 @@
+name: Validate Rust and platform dependencies
+on:
+  push:
+    branches: [v2]
+    paths: ['.github/workflows/validation.yml','src/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo metadata --format-version 1 > /dev/null
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Rust-build-lock
+          path: Cargo.lock
+      - run: cargo fmt --all
+      - run: cargo check --locked --tests
+      - uses: actions/upload-artifact@v6
+        with:
+          name: formatted
+          path: |
+            src/*.rs
+            tests/*.rs
