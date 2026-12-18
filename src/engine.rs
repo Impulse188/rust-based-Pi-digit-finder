@@ -423,7 +423,13 @@ fn pass(
         let mut raw = if fast.is_some() && width >= wide::MIN_DIGITS {
             wide::decimal(y, columns, fast)?
         } else if slice {
-            format!("{:0width$}", y, width = width as usize)
+            // Rust formatting widths have a smaller range than our digit counts.
+            let mut digits = y.to_string();
+            if digits.len() < columns {
+                let padding = "0".repeat(columns - digits.len());
+                digits.insert_str(0, &padding);
+            }
+            digits
         } else {
             y.to_string()
         };

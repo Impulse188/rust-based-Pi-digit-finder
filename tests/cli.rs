@@ -186,3 +186,15 @@ fn no_gpu_substitution_and_no_giant_plan_allocation() {
     assert!(!r.status.success());
     assert!(r.stdout.is_empty());
 }
+
+#[test]
+fn large_cpu_range_with_leading_zero() {
+    let full = success(pi().args(["100031", "--cpu", "--stdout"]).output().unwrap());
+    let range = success(
+        pi().args(["100k", "--start", "31", "--cpu", "--stdout"])
+            .output().unwrap(),
+    );
+    assert_eq!(range.len(), 100_001);
+    assert_eq!(range[0], b'0');
+    assert_eq!(&range[..], &full[33..]);
+}

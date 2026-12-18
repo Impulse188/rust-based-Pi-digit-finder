@@ -30,9 +30,7 @@ jobs:
           rustup default stable
           rustc -Vv
           cargo -V
-      - name: Check Rust for Windows
-        run: cargo check --locked --tests
-      - name: Compile and test both formulas through one million places
+      - name: Test both formulas and the ten-million-place conversion
         run: cargo test --locked --release -- --include-ignored
       - name: Build optimized Windows executable
         run: cargo build --release --locked

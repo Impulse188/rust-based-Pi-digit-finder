@@ -212,7 +212,7 @@ mod tests {
     fn odd_width_and_decimal_padding() {
         let width = 400_003usize;
         let x = Natural::from(10u8).pow(300_001u64) + Natural::from(123u8);
-        let expected = format!("{x:0width$}");
+        let expected = "0".repeat(width - 300_002) + "1" + &"0".repeat(299_998) + "123";
         assert_eq!(decimal(x, width, None).unwrap(), expected);
         assert!(decimal(Natural::from(100u8), 2, None).is_err());
     }
