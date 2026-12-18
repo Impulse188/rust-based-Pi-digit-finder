@@ -1,4 +1,4 @@
-# PiForge 2.1
+# PiForge Desktop 3.0
 
 Calculate π to a chosen number of decimal places with parallel CPU workers and optional NVIDIA acceleration. PiForge uses Chudnovsky binary splitting, exact integer arithmetic and an optional second calculation with Ramanujan's formula.
 
@@ -6,14 +6,23 @@ Calculate π to a chosen number of decimal places with parallel CPU workers and 
 
 ## Run on Windows
 
-1. Sign into GitHub and open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml). Open a successful run and download **PiForge-2.1-Windows-x64** under **Artifacts**.
-2. Extract the ZIP to a writable folder. Double-click **Start PiForge.cmd**.
-3. Enter a count such as `50000`, `250k` or `1m`. Accept the defaults for a full calculation. Choose device **1** to require the dedicated RTX 5080. Choose **Y** for the slower check with a second formula. Press Enter for the standard checks.
-4. Open the resulting text file. Entering the same count again lets you check the existing file or choose a new name.
+1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-3-Windows-x64** under **Artifacts**.
+2. Extract all files and open **PiForge Desktop.exe**. Keep **piforge.exe** beside it. The Windows app launches the Rust engine in the background.
+3. Choose **Digits per batch**. For example, enter `10M` to calculate ten million decimal places. Leave **Start after** at zero for a new expansion, enter a position like `1B`, or choose **Use file** for a decimal prefix. The latter checks the supplied digits in the first batch. A text file alone cannot skip series work.
+4. Choose **Auto**, **RTX 5080** or **CPU**. Select **Extra verification** to check each batch using a second formula. Choose the parent folder under **Save location** and click **Start calculation**.
 
-The prebuilt executable runs without installing Rust. To build from the source ZIP, install Rust as described below, extract the source, then open the same launcher. The source launcher runs the regular tests before starting the program.
+### Read progress
 
-If the NVIDIA driver cannot start, the RTX 5080 option shows an error. A successful benchmark prints the device name and the number of products completed on the GPU.
+The large number, progress bar and graph estimate work for the current batch. The graph uses elapsed time on the horizontal axis. PiForge uses measured series work, stage boundaries and the previous batch duration to estimate remaining time. During long operations that lack a work counter it interpolates within that stage. Slow disks, verification and changes of precision can affect the ETA. A continuous session has no scheduled end, so the ETA always refers to the current batch.
+
+**Converted** counts fractional decimal positions formatted for the current batch. It can stay at zero until the final calculation stages. The parallel converter counts finished blocks even if they finish out of order. The single-step converter reports all positions together. **Total saved** counts only the files published in this session after verification. The initial preview is a static reference. Subsequent previews show up to 100 digits from the latest saved file. CUDA runs report their device, completed products and event time along the bottom.
+
+### Continue a calculation
+
+- Click **Next batch** to generate the next range once, or switch on **Continue automatically** to repeat until stopped, an error occurs, or the precision limit is reached. Switch it off during a run to finish that batch. **Stop now** cancels unfinished work after confirmation.
+- Each session has its own folder. Files are named by inclusive decimal positions. Starting at zero with a size of 10M produces digits 1–10,000,000 followed by 10,000,001–20,000,000. Only a file starting at position one includes the leading 3 and point. Every file ends with LF. Existing outputs are never overwritten.
+- Use **Open folder** to find the results. To resume after closing the app, use **Open session** and select `session.piforge`. PiForge validates SHA-256 checksums, lengths and file order before continuing. Retain the complete folder including `checks` and `.piforge-v2`. **New session** lets you choose a different batch size or starting position without deleting the previous session.
+- Each batch reuses completed series checkpoints. Some calculations still scale with the full end position, so later batches may take longer. Workspace estimates exclude previous output files and are approximate. If the initial prefix file was selected but the first batch was interrupted, reopening uses the stored offset and arithmetic checkpoints. Select the prefix again in a new session if you need to verify that particular file.
 
 ## PowerShell examples
 
@@ -34,7 +43,7 @@ The progress bar reports completed series work, weighted by the sizes of the mer
 
 ## RTX 5080 and CPU scheduling
 
-Double-click **Benchmark NVIDIA.cmd** or use this PowerShell command to require native CUDA on your 5080 and compare results and time with the CPU. The benchmark fails if no product reached the device. It excludes startup, calibration and disk output.
+Use this PowerShell command to require native CUDA on your 5080 and compare results and time with the CPU. The benchmark fails if no product reached the device. It excludes startup, calibration and disk output.
 
 ```powershell
 .\piforge.exe 1m --benchmark --cuda --gpu-name 5080
@@ -126,7 +135,14 @@ cargo build --release --locked
 cargo run --release -- 1m --verify
 ```
 
-The executable is in `target/release/`. For the full suite including the million-place comparison, run
+The Rust executable is in `target/release/`. On 64-bit Windows, build the desktop application next with the included PowerShell script. It uses the .NET Framework 4.8 C# compiler and WPF for the display. The optional `-Test` runs the Windows integration checks, including actual calculation, continuation and recovery.
+
+```powershell
+.\desktop\build.ps1 -Test
+& ".\target\release\PiForge Desktop.exe"
+```
+
+For the full suite including the million-place comparison, run
 
 ```sh
 cargo test --release -- --include-ignored

@@ -79,12 +79,16 @@ namespace PiForge
                 ResizeBorderThickness = new Thickness(6), CornerRadius = new CornerRadius(0),
                 UseAeroCaptionButtons = false
             });
+            Window.MinWidth = Math.Min(Window.MinWidth, Math.Max(480, SystemParameters.WorkArea.Width - 12));
+            Window.MinHeight = Math.Min(Window.MinHeight, Math.Max(320, SystemParameters.WorkArea.Height - 12));
             Window.Width = Math.Max(Window.MinWidth, Math.Min(1136, SystemParameters.WorkArea.Width - 12));
             Window.Height = Math.Max(Window.MinHeight, Math.Min(808, SystemParameters.WorkArea.Height - 12));
+            Window.SizeChanged += delegate { Adapt(); };
             Window.StateChanged += delegate {
                 bool max = Window.WindowState == WindowState.Maximized;
                 B("Maximize").Content = max ? "\uE923" : "\uE922";
                 U<Border>("Frame").Padding = new Thickness(max ? 7 : 0);
+                Adapt();
             };
             B("CloseApp").Click += delegate { Window.Close(); };
             B("Minimize").Click += delegate { Window.WindowState = WindowState.Minimized; };
@@ -148,6 +152,37 @@ namespace PiForge
                 }
             };
             Reset();
+        }
+
+        void Adapt()
+        {
+            double inset = Window.WindowState == WindowState.Maximized ? 14 : 0;
+            double width = Window.ActualWidth - inset, height = Window.ActualHeight - inset;
+            if (height < 1 || width < 1) return;
+            double scale = Math.Min(1, Math.Min(width / 944, height / 640));
+            U<Grid>("Surface").LayoutTransform = new ScaleTransform(scale, scale);
+            height /= scale;
+            bool compact = height < 755;
+            bool shortView = height < 700;
+            U<Border>("ControlsCard").Padding = new Thickness(21, compact ? 13 : 20, 21, compact ? 13 : 20);
+            B("Run").Margin = new Thickness(0, compact ? 10 : 18, 0, 0);
+            U<StackPanel>("Heading").Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            T("ContinueHint").Visibility = T("VerifyHint").Visibility = shortView ? Visibility.Collapsed : Visibility.Visible;
+            double gap = Math.Floor(Math.Min(22, Math.Max(6, (height - (shortView ? 585 : compact ? 625 : 675)) / (compact ? 7 : 8))));
+            U<StackPanel>("Heading").Margin = new Thickness(0, 0, 0, gap);
+            U<DockPanel>("StartLabel").Margin = new Thickness(0, gap, 0, 6);
+            U<StackPanel>("DeviceOptions").Margin = C("Continuous").Margin = new Thickness(0, gap, 0, 0);
+            U<Border>("Rule1").Margin = U<Border>("Rule2").Margin = new Thickness(0, gap, 0, gap);
+            var results = U<Grid>("Results").RowDefinitions;
+            results[0].Height = new GridLength(compact ? 193 : 241);
+            results[1].Height = results[3].Height = new GridLength(compact ? 10 : 16);
+            results[4].Height = new GridLength(compact ? 112 : 139);
+            U<Border>("RunCard").Padding = compact ? new Thickness(22, 11, 22, 11) : new Thickness(24,20,24,20);
+            U<Border>("DigitCard").Padding = compact ? new Thickness(22, 6, 22, 8) : new Thickness(24,14,24,16);
+            U<Border>("ChartCard").Padding = compact ? new Thickness(22, 10, 22, 10) : new Thickness(24,16,24,12);
+            U<Grid>("Summary").RowDefinitions[1].Height = new GridLength(compact ? 54 : 67);
+            U<Grid>("Summary").RowDefinitions[2].Height = new GridLength(compact ? 17 : 24);
+            U<Panel>("Statistics").Margin = new Thickness(0, compact ? 10 : 18, 0, 0);
         }
 
         void Hint()
@@ -388,6 +423,7 @@ namespace PiForge
         static string Clock(double seconds)
         {
             if (seconds < 0) return "—";
+            if (seconds > 0 && seconds < 1) return "< 1s";
             if (seconds > 86400 * 999) return "> 999 days";
             var time = TimeSpan.FromSeconds(Math.Floor(seconds));
             if (time.TotalDays >= 1) return time.Days + "d " + time.Hours + "h " + time.Minutes + "m";
@@ -415,6 +451,7 @@ namespace PiForge
             T("Saved").Text = N(saved);
             T("Saved").ToolTip = N(saved) + " decimal places saved in this session";
             if (m != null) T("Backend").Text = m.Backend;
+            T("Converted").ToolTip = T("Converted").Text + " positions formatted in this batch";
             T("GPU").Text = m != null && m.Products > 0 ?
                 N(m.Products) + " GPU products" + (m.Milliseconds > 0 ? "   ·   " + m.Milliseconds.ToString("N1", En) + " ms CUDA" : "") :
                 "Checkpoints on   ·   " + Environment.ProcessorCount + " logical processors";
@@ -450,13 +487,13 @@ namespace PiForge
             bool empty = Meter == null || Meter.Points.Count < 2;
             T("Placeholder").Visibility = empty && h > 50 ? Visibility.Visible : Visibility.Collapsed;
             var edge = ColorOf("#2B3749");
-            int rows = h >= 120 ? 4 : h >= 50 ? 2 : 1;
+            int rows = h >= 120 && target >= 4 ? 4 : h >= 50 && target >= 2 ? 2 : 1;
             for (int i = 0; i <= rows; i++) {
                 double y = top + h * i / rows;
                 var line = new System.Windows.Shapes.Line { X1 = x, X2 = x + w, Y1 = y, Y2 = y, Stroke = edge, StrokeThickness = 1 };
                 if (i != rows) line.StrokeDashArray = new DoubleCollection { 4, 4 };
                 plot.Children.Add(line);
-                Label(plot, Short(target * (1.0 - (double)i / rows)), x - 10, y - 8, 1);
+                Label(plot, Short(Math.Round(target * (1.0 - (double)i / rows))), x - 10, y - 8, 1);
             }
             double span = empty ? 1 : Math.Max(0.001, Meter.Elapsed);
             for (int i = 0; i <= 4; i++) {

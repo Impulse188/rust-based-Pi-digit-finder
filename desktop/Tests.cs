@@ -31,7 +31,7 @@ namespace PiForge
             Directory.CreateDirectory(previews);
             d.Window.Width = 1136;
             d.Window.Height = 808;
-            d.Root = root;
+            d.Root = Path.Combine(root, "PiForge");
             d.Refresh();
             Snapshot(d, Path.Combine(previews,"ready.png"));
             Check(Session.Parse("3.14T", false) == 3140000000000, "Exact large offset");
@@ -62,12 +62,16 @@ namespace PiForge
             Snapshot(d, Path.Combine(previews,"running.png"));
             d.Window.Width=960; d.Window.Height=655;
             Snapshot(d, Path.Combine(previews,"compact.png"));
+            Console.WriteLine("Compact graph height " + d.U<System.Windows.Controls.Canvas>("Plot").ActualHeight);
+            Check(d.U<System.Windows.Controls.Canvas>("Plot").ActualHeight >= 110, "Compact graph fits");
+            Check(d.U<System.Windows.Controls.ScrollViewer>("OptionsScroll").ScrollableHeight == 0, "Compact options fit");
+            
             d.Window.Width=1136; d.Window.Height=808;
             d.Running = false;
             d.Meter = null;
             d.Box("Amount").Text = "31";
             d.Box("Offset").Text = "0";
-            d.Device = 2;
+            d.B("Cpu").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             d.C("Verify").IsChecked = true;
             var watch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
             watch.Tick += delegate {
