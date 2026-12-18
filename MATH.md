@@ -1,0 +1,69 @@
+# How PiForge checks the final decimal place
+
+## Two formulas
+
+PiForge uses the Chudnovsky and Ramanujan identities in [MathWorld, Pi Formulas, equations 92 and 86](https://mathworld.wolfram.com/PiFormulas.html). For both formulas, write
+
+```text
+u(k) = (A + B k) product_{i=1..k} (p(i) / q(i))
+S    = sum_{k>=0} sign(k) u(k)
+pi   = K / S
+```
+
+| Quantity | Chudnovsky | Ramanujan |
+|---|---|---|
+| A | 13,591,409 | 1,103 |
+| B | 545,140,134 | 26,390 |
+| sign(k) | (-1)^k | 1 |
+| p(k), k > 0 | (6k-5)(2k-1)(6k-1) | (4k-3)(2k-1)(4k-1) |
+| q(k), k > 0 | (640320³/24) k³ | (396⁴/8) k³ |
+| K | 426880 √10005 | 9801 √200 / 40 |
+| Terms n at working precision w | ceil((w+2)/14) | ceil((w+1)/7) |
+
+Set p(0) = q(0) = 1. A leaf has P = p(k), Q = q(k), T = p(k)(A + Bk). Each block stores the magnitude of its signed numerator T. When two adjacent blocks are joined,
+
+```text
+P = P_left P_right
+Q = Q_left Q_right
+T = T_left Q_right ± P_left T_right
+```
+
+Subtract only for the alternating series when the left block has odd length. Its terms decrease strictly in magnitude, so a block has the sign of its first term. The root over [0,n) gives S_n = T/Q. Large subtrees and independent products at the top of the tree run in parallel. All calculations of digits use integers.
+
+## A bound for the discarded tail
+
+For k ≥ 2, the ratio of the linear factors (A+Bk)/(A+B(k−1)) is below k/(k−1). Divide p(k) by its leading monomial, either 72k³ or 32k³. The result is at most
+
+```text
+(1 − 3/(4k))(1 − 1/(2k)) ≤ 1 − 1/k.
+```
+
+It follows that u(k)/u(k−1) is below 72/(640320³/24) < 10⁻¹⁴ for Chudnovsky and below 32/(396⁴/8) < 10⁻⁷ for Ramanujan. Direct substitution gives u(1) < 3 × 10⁻⁷ and u(1) < 3 × 10⁻⁵ respectively.
+
+- **Chudnovsky.** By the alternating series bound, |S−S_n| < 3 × 10^(7−14n). Both sums exceed 10⁷ and K < 5 × 10⁷.
+- **Ramanujan.** By a geometric tail bound, |S−S_n| < 4 × 10^(2−7n). Both sums exceed 1000 and K < 3500.
+
+In each case the error in K/S from truncating the series is K |S−S_n| / (S S_n). After scaling by 10^w and using the term counts above, the error is below 15 × 10^(w−14n) ≤ 0.15 or 1.4 × 10^(w−7n) ≤ 0.14.
+
+## Certifying the requested truncation
+
+Let d be the requested places, g the guard count and w = d + g. Write K = a √D / b as in the table. The engine computes
+
+```text
+s = floor(sqrt(D × 10^(2w)))
+y = floor(a s Q / (b T))
+```
+
+Replacing the scaled square root by its floor adds an error of less than a/(b S_n). That is below 0.043 for Chudnovsky and 0.25 for Ramanujan. The combined error before the last floor is strictly less than one. Consequently floor(π × 10^w) belongs to {y−1, y, y+1}.
+
+Dropping g digits yields the same prefix for all three integers unless the guard digits are all zeros or all nines. PiForge checks both cases and retries with 16, 32, 64, 128 and finally 256 guard digits. Persistent ambiguity stops the calculation without publishing a result. The bound assumes correct integer arithmetic and correct implementation of the formulas.
+
+## Detecting computation and storage errors
+
+- A separate left-to-right recurrence checks P, Q and T modulo both 1,000,000,007 and 1,000,000,009. It derives denominator constants from the original factorial ratios.
+- The program checks the exact remainder ranges for square root and division. It verifies the corresponding identities modulo both primes and checks the decimal conversion against the binary limbs.
+- The first 1,000 fractional digits, or as many as requested, must match the embedded MPFR reference.
+- Optional full verification compares the two formulas byte for byte. They share the big-integer library and splitting code. Modular checks can miss errors that leave both residues unchanged. Neither check rules out all software or hardware faults.
+- A new file is synchronized and read back before publication. The comparison validates every byte, including the final newline.
+
+The test vectors in `reference/testsums.txt` were generated from separately rounded lower and upper MPFR bounds on π. Converting both bounds downward to the requested decimal precision gave identical digits. The SHA-256 values cover the leading 3, any point and fractional digits, and a single LF. For reproducibility, `reference/generate.py` regenerates the vectors on 64-bit Linux with Python 3 and libmpfr.so.6. Run it from a scratch directory if you want to preserve existing reference files.
