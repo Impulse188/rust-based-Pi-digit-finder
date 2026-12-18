@@ -147,7 +147,7 @@
                         <StackPanel Name="FixedOptions">
                             <DockPanel Name="StartLabel" Margin="0,16,0,6">
                                 <Button Name="UsePrefix" Content="Use file" Style="{StaticResource bare}" Foreground="{StaticResource Accent}" DockPanel.Dock="Right" Padding="5,3" ToolTip="Use existing digits from a 3. prefix file"/>
-                                <TextBlock Text="Start after" ToolTip="Number of fractional digits to skip"/>
+                                <TextBlock Name="OffsetTitle" Text="Start after" ToolTip="Number of fractional digits to skip"/>
                             </DockPanel>
                             <TextBox Name="Offset" Text="0" ToolTip="Skip this many digits after the decimal point"/>
                         </StackPanel>

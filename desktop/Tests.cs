@@ -46,6 +46,9 @@ namespace PiForge
                 && Desktop.DurationNs(999999) == "999.999 µs" && Desktop.DurationNs(1000000) == "1.000 ms"
                 && Desktop.DurationNs(999999999) == "999.999 ms" && Desktop.DurationNs(1000000000) == "00:01.000",
                 "Automatic nanosecond, microsecond, millisecond and second boundaries");
+            Check(Desktop.ComputeTime(9870600) == "9,870.600 µs" && Desktop.ComputeTime(99999999) == "99,999.999 µs"
+                && Desktop.ComputeTime(100000000) == "100.000 ms" && Desktop.ComputeTime(800) == "800 ns",
+                "Show short compute times to the reported nanosecond");
             Check(Desktop.Clock(59.9999999) == "00:59.999" && Desktop.Clock(60) == "01:00"
                 && Desktop.Clock(61.75) == "01:01" && Desktop.Clock(3600) == "1:00:00", "Minute and hour transitions");
             d.Running = true;
@@ -123,6 +126,7 @@ namespace PiForge
             Check(m.Remaining > 0 && m.Fraction < 1 && m.Fraction > .5 && m.Converted==0, "Estimated progress is separate from converted digits");
             d.Refresh();
             Check(d.T("Elapsed").Text == "00:10.123" && d.T("Eta").Text == Desktop.Clock(m.Remaining), "Running dashboard clocks");
+            d.Box("Offset").Text = d.Meter.End.ToString();
             d.Box("Amount").Text = "25M";
             Check(d.B("ApplySize").IsEnabled && d.T("Goal").Text.Contains("10,000,000"), "Edit leaves the active target untouched");
             d.B("ApplySize").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
@@ -150,13 +154,13 @@ namespace PiForge
             Check(d.Running && d.Box("Amount").IsEnabled && !d.Box("Offset").IsEnabled, "Only the next amount is editable during a run");
             d.Box("Amount").Text = "50";
             d.B("ApplySize").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            Check(d.Data.Size == 31 && d.Meter.Size == 31, "Queued changes cannot alter active batch size");
+            Check(d.Data.Size == 31 && d.Meter.Size == 31 && d.Box("Offset").Text == "31", "Queued changes cannot alter active batch size");
             await running;
             watch.Stop();
             Check(d.Data.Batches == 2 && d.Data.Size == 50 && d.Data.Saved == 81 && d.Meter.Fraction == 1,
                 "Automatic continuation accepts a larger batch");
             Check(d.T("Elapsed").Text == Desktop.Clock(d.Meter.Elapsed) && d.Meter.ComputeNs > 0
-                && d.T("EtaTitle").Text == "Compute time" && d.T("Eta").Text == Desktop.DurationNs(d.Meter.ComputeNs),
+                && d.T("EtaTitle").Text == "Compute time" && d.T("Eta").Text == Desktop.ComputeTime(d.Meter.ComputeNs),
                 "Completed batch shows measured compute time and full elapsed time");
             Console.WriteLine("50 new digits: " + d.T("Eta").Text + " compute, " + d.T("Elapsed").Text + " elapsed");
             string folder = d.Data.Folder;
@@ -213,6 +217,7 @@ namespace PiForge
             await d.Calculate();
             Check(d.Data.Saved == 50 && d.Data.Preview() == known.Substring(2,50)
                 && d.Meter.ComputeNs > 0 && d.Meter.ComputeNs <= d.Meter.Elapsed * 1e9
+                && d.T("Eta").Text == Desktop.ComputeTime(d.Meter.ComputeNs)
                 && d.T("Eta").ToolTip.ToString().Contains(" ns"), "Fresh 50-digit run has separate timings and correct output");
             Console.WriteLine("50 digits from zero: " + d.Meter.ComputeNs + " ns measured, "
                 + d.T("Eta").Text + " compute, " + d.T("Elapsed").Text + " full batch");

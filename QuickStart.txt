@@ -22,7 +22,8 @@ The large count and graph estimate batch progress. Converted counts decimal
 positions formatted so far. Total saved counts checked digits across batches.
 Timers automatically show ns, µs, ms, minutes and seconds or longer
 units. Batch elapsed covers the whole run. After completion the ETA becomes
-Compute time for the calculation stages. Hover over a time to see nanoseconds.
+Compute time for the calculation stages. It uses microseconds below 100 ms
+and nanoseconds below 1 microsecond. Hover for the count in nanoseconds.
 
 Change Next batch size, then click Next batch. After a 10M batch, entering
 25M adds another 25M digits and brings the saved total to 35M.

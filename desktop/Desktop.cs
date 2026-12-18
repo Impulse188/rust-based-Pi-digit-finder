@@ -325,6 +325,7 @@ namespace PiForge
             U<StackPanel>("FixedOptions").IsEnabled = unlocked;
             U<StackPanel>("SizeOptions").IsEnabled = !Loading;
             T("SizeTitle").Text = Data == null && !Running ? "Digits per batch" : "Next batch size";
+            T("OffsetTitle").Text = Running ? "Next starts after" : "Start after";
             B("ApplySize").Visibility = sizePending ? Visibility.Visible : Visibility.Collapsed;
             Hint();
             U<StackPanel>("DeviceOptions").IsEnabled = !busy;
@@ -473,7 +474,7 @@ namespace PiForge
                         throw new IOException("Insufficient free space for the next file. Saved batches are intact.");
                     var meter = new Meter(Data.Size, Data.Next, Data.Verify, previous, previousEnd);
                     Meter = meter;
-                    Box("Offset").Text = Data.Next.ToString(En);
+                    Box("Offset").Text = meter.End.ToString(En);
                     Refresh();
                     timer.Interval = TimeSpan.FromMilliseconds(33);
                     clock.Restart();
@@ -511,6 +512,7 @@ namespace PiForge
             } finally {
                 Running = false;
                 sizePending = false;
+                if (Data != null) Box("Offset").Text = Data.Next.ToString(En);
                 clock.Stop();
                 timer.Stop();
                 FinishAction();
@@ -523,6 +525,15 @@ namespace PiForge
             if (ns < 1000000) return (ns / 1000m).ToString("0.000", En) + " µs";
             if (ns < 1000000000) return ((ns / 1000) / 1000m).ToString("0.000", En) + " ms";
             return Clock(ns / 1e9);
+        }
+
+        // Give short compute stages three fractional microsecond digits.
+        // Keep the live wall clock compact while the batch is in progress.
+        internal static string ComputeTime(long ns)
+        {
+            if (ns >= 1000 && ns < 100000000)
+                return (ns / 1000m).ToString("N3", En) + " µs";
+            return DurationNs(ns);
         }
 
         internal static string Clock(double seconds, bool precise = true)
@@ -548,7 +559,7 @@ namespace PiForge
             T("Elapsed").Text = Clock(m == null ? 0 : m.Elapsed);
             double left = m == null ? -1 : m.Remaining;
             bool done = m != null && m.Fraction == 1 && m.ComputeNs > 0;
-            T("Eta").Text = done ? DurationNs(m.ComputeNs) : left < 0 && Running ?
+            T("Eta").Text = done ? ComputeTime(m.ComputeNs) : left < 0 && Running ?
                 "Measuring…" : Clock(left >= 60 ? Math.Ceiling(left) : left);
         }
 
