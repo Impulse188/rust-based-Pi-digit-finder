@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "piforge"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "libc",
  "libloading",

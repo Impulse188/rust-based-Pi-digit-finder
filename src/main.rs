@@ -40,6 +40,7 @@ fn run(options: Options) -> Result<(), String> {
         mut work,
         plan: _,
         gpu_name,
+        gpu_device,
         target,
         verify,
         quiet,
@@ -48,9 +49,11 @@ fn run(options: Options) -> Result<(), String> {
     } = options;
     let ui = Progress::new(!quiet);
     let total = digits + start;
-    if let Some(name) = gpu_name {
-        gpu::select(&name)?;
-        ui.note(&format!("Requiring a dedicated NVIDIA GPU matching {name}"));
+    if let Some(id) = &gpu_device {
+        ui.note(&format!("Requiring dedicated GPU {id}"));
+    }
+    if let Some(name) = &gpu_name {
+        ui.note(&format!("Requiring a dedicated GPU matching {name}"));
     }
     if total > 1_000_000_000 && work.is_none() {
         if matches!(target, Target::Benchmark) {
@@ -108,7 +111,7 @@ fn run(options: Options) -> Result<(), String> {
         return Ok(());
     }
 
-    let device = gpu::Accelerator::start(mode, total, &ui)?;
+    let device = gpu::Accelerator::start(mode, total, &ui, gpu_device.as_deref(), gpu_name.as_deref())?;
     if matches!(&target, Target::Benchmark) {
         return device
             .as_ref()

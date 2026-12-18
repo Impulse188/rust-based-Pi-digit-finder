@@ -1,5 +1,6 @@
 //! Native NVIDIA driver backend. The release contains PTX, so neither CUDA
 //! Toolkit nor NVRTC is needed at runtime. See compile_cuda.py for rebuilding it.
+use crate::gpu::Adapter;
 use libloading::Library;
 use malachite_nz::natural::Natural;
 use std::ffi::{c_char, c_void, CStr};
@@ -100,10 +101,9 @@ impl Api {
         Err(format!("{op}: {error}"))
     }
 
-    fn choose(&self) -> Result<i32, String> {
+    fn devices(&self) -> Result<Vec<(Adapter, i32)>, String> {
         let mut count = 0;
-        let mut best = None;
-        let mut largest = (false, 0usize);
+        let mut entries = Vec::new();
         // SAFETY: enumeration starts after cuInit. Every out parameter refers
         // to a writable scalar of the size specified by the driver ABI.
         unsafe {
@@ -125,18 +125,14 @@ impl Api {
                 {
                     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
                     let name = String::from_utf8_lossy(&name[..end]);
-                    if let Some(score) = crate::gpu::rank(&name, bytes) {
-                        if score > largest {
-                            best = Some(dev);
-                            largest = score;
-                        }
+                    if !name.trim().is_empty() {
+                        let info = Adapter::new("cuda", ordinal as usize, &name, bytes as u64);
+                        entries.push((info, dev));
                     }
                 }
             }
         }
-        best.ok_or_else(|| {
-            "no matching dedicated CUDA device with compute capability 7.5 or newer".into()
-        })
+        Ok(entries)
     }
 
     fn enter(&self, ctx: Handle) -> Result<Current<'_>, String> {
@@ -188,13 +184,20 @@ pub struct Cuda {
 // same ordered stream and requires exclusive access through &mut self.
 unsafe impl Send for Cuda {}
 
+pub fn devices() -> Result<Vec<Adapter>, String> {
+    Ok(Api::load()?.devices()?.into_iter().map(|(info, _)| info).collect())
+}
+
 impl Cuda {
-    pub fn open() -> Result<Self, String> {
+    pub fn open(wanted: &Adapter) -> Result<Self, String> {
         if !cfg!(all(target_endian = "little", target_pointer_width = "64")) {
             return Err("native CUDA requires a 64-bit little-endian target".into());
         }
         let api = Api::load()?;
-        let dev = api.choose()?;
+        let dev = api.devices()?.into_iter()
+            .find(|(info, _)| info == wanted)
+            .map(|(_, dev)| dev)
+            .ok_or("selected CUDA device is no longer available")?;
         let mut ctx = ptr::null_mut();
         // SAFETY: dev is a valid enumerated device. The owner below releases
         // the retained context even if module loading or symbol lookup fails.
@@ -452,7 +455,7 @@ mod tests {
         if std::env::var_os("PIFORGE_TEST_CUDA").is_none() {
             return;
         }
-        let mut driver = Cuda::open().unwrap();
+        let mut driver = Cuda::open(&devices().unwrap()[0]).unwrap();
         // Exercise sizes immediately below and above the shared-memory
         // boundary, nonuniform limbs, cached root tables and thread migration.
         for (nx, ny) in [

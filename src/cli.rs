@@ -27,10 +27,12 @@ The result is truncated. The default file is pi-DIGITS.txt in this folder.
       --stdout        Send just the digits and one newline to standard output.
       --verify        Also recompute every digit with Ramanujan's formula.
       --check FILE    Check an existing file with Ramanujan's formula.
-      --benchmark     Compare CPU and NVIDIA runs without writing a file.
-      --gpu           Require NVIDIA acceleration. Prefer CUDA, then OpenCL.
+      --benchmark     Compare CPU and GPU runs without writing a file.
+      --gpu           Require a dedicated GPU. Prefer CUDA, then OpenCL.
       --cuda          Require a dedicated NVIDIA GPU through native CUDA.
-      --gpu-name 5080 Require a matching dedicated GPU, for instance RTX 5080.
+      --list-gpus     List detected dedicated GPU backends, memory and names.
+      --gpu-device ID Require a listed device, such as cuda:0 or opencl:1.
+      --gpu-name NAME Require a GPU model matching this text.
       --cpu           Use the CPU alone.
   -j, --threads N     Use 1 to 256 workers. The default uses available CPUs.
   -q, --quiet         Hide progress and success messages.
@@ -64,6 +66,7 @@ pub struct Options {
     pub threads: usize,
     pub mode: Mode,
     pub gpu_name: Option<String>,
+    pub gpu_device: Option<String>,
 }
 
 fn precision(input: &str) -> Result<u64, String> {
@@ -170,12 +173,21 @@ fn interactive() -> Result<Options, String> {
         Target::Save(path)
     };
     if !check {
-        let choice = ask("Compute device [Enter = auto, 1 = RTX 5080 CUDA priority, 2 = CPU]: ")?;
+        let choice = ask("Compute device [Enter = auto, 1 = choose GPU, 2 = CPU]: ")?;
         match choice.trim() {
             "" | "0" => {}
             "1" => {
-                options.mode = Mode::Cuda;
-                options.gpu_name = Some("5080".into())
+                let cards = crate::gpu::list();
+                if cards.is_empty() { return Err("no dedicated GPU detected".into()); }
+                for card in &cards {
+                    eprintln!("{}", card.record());
+                }
+                let id = ask("GPU ID (Enter for first listed): ")?;
+                let pick = cards.iter().find(|d| id.is_empty() || d.id == id)
+                    .ok_or("choose a listed GPU ID")?;
+                options.mode = Mode::Gpu;
+                options.gpu_device = Some(pick.id.clone());
+                options.gpu_name = Some(pick.name.clone());
             }
             "2" => options.mode = Mode::Cpu,
             _ => return Err("invalid device choice".into()),
@@ -195,6 +207,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
     let mut plan = false;
     let mut mode = Mode::Auto;
     let mut gpu_name = None;
+    let mut gpu_device = None;
     let mut target = None;
     let (mut verify, mut quiet, mut threads) = (false, false, 0);
     while let Some(arg) = args.next() {
@@ -230,6 +243,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
                     .ok_or_else(|| format!("{arg} requires a path"))?;
                 *dest = Some(path.into());
             }
+            "--gpu-device" => {
+                if gpu_device.is_some() { return Err("duplicate GPU ID".into()); }
+                gpu_device = Some(crate::gpu::parse_id(&args.next().ok_or("--gpu-device needs an ID")?)?);
+            }
             "--gpu-name" => {
                 if gpu_name.is_some() {
                     return Err("duplicate GPU name".into());
@@ -247,7 +264,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
                 mode = if arg == "--cuda" {
                     Mode::Cuda
                 } else if arg == "--gpu" {
-                    Mode::Nvidia
+                    Mode::Gpu
                 } else {
                     Mode::Cpu
                 };
@@ -312,18 +329,21 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
             return Err("use --benchmark without --cpu or --verify".into());
         }
         if mode == Mode::Auto {
-            mode = Mode::Nvidia;
+            mode = Mode::Gpu;
         }
     }
-    if gpu_name.is_some() {
+    if mode == Mode::Cuda && gpu_device.as_deref().is_some_and(|id| id.starts_with("opencl:")) {
+        return Err("an OpenCL device conflicts with --cuda".into());
+    }
+    if gpu_name.is_some() || gpu_device.is_some() {
         if mode == Mode::Cpu {
-            return Err("--gpu-name conflicts with --cpu".into());
+            return Err("GPU selection conflicts with --cpu".into());
         }
         if mode == Mode::Auto {
-            mode = Mode::Nvidia
+            mode = Mode::Gpu
         }
     }
-    if matches!(mode, Mode::Nvidia | Mode::Cuda) && matches!(&target, Target::Check(_)) {
+    if matches!(mode, Mode::Gpu | Mode::Cuda) && matches!(&target, Target::Check(_)) {
         return Err("--check always uses the CPU. Omit --gpu".into());
     }
     if verify && matches!(&target, Target::Check(_)) {
@@ -341,6 +361,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
         threads,
         mode,
         gpu_name,
+        gpu_device,
     }))
 }
 
@@ -352,6 +373,14 @@ pub fn read() -> Result<Option<Options>, String> {
                 .map_err(|_| "arguments must be valid Unicode")
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if args.len() == 1 && args[0] == "--list-gpus" {
+        let cards = crate::gpu::list();
+        if cards.is_empty() {
+            eprintln!("No compatible dedicated GPUs detected. Auto can still use the CPU.");
+        }
+        for card in cards { println!("{}", card.record()); }
+        return Ok(None);
+    }
     if args.is_empty() {
         if io::stdin().is_terminal() {
             return interactive().map(Some);
@@ -415,6 +444,15 @@ mod tests {
     }
 
     #[test]
+    fn gpu_selectors() {
+        for id in ["cuda:0", "cuda:2", "opencl:1"] {
+            let options = parse(["1m", "--gpu-device", id].into_iter().map(String::from)).unwrap().unwrap();
+            assert_eq!(options.mode, Mode::Gpu);
+            assert_eq!(options.gpu_device.as_deref(), Some(id));
+        }
+    }
+
+    #[test]
     fn rejects_conflicts_and_missing_values() {
         for s in [
             "10 --benchmark --work-dir dir",
@@ -428,6 +466,14 @@ mod tests {
             "10 --benchmark --cpu",
             "10 --benchmark -o bad",
             "10 --gpu --cpu",
+            "10 --cpu --gpu-device cuda:0",
+            "10 --cuda --gpu-device opencl:0",
+            "10 --gpu-device cuda:0 --gpu-device cuda:1",
+            "10 --gpu-device notgpu:0",
+            "10 --gpu-device cuda:-1",
+            "10 --gpu-device cuda:",
+            "10 --gpu-device",
+            "10 --list-gpus",
             "10 --gpu --check x",
             "12 --stdout -o x",
             "2 --check x --verify",

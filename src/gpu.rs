@@ -1,10 +1,11 @@
-//! Dedicated NVIDIA CUDA and OpenCL acceleration for exact large products. All OpenCL
+//! CUDA and vendor-neutral OpenCL acceleration for exact large products. All OpenCL
 //! handles are owned by one session. Auto keeps workers busy if the GPU is in use.
 use crate::{audit::Residues, progress::Progress};
 use malachite_nz::natural::Natural;
 use opencl3::command_queue::CommandQueue;
 use opencl3::context::Context;
-use opencl3::device::{get_all_devices, Device, CL_DEVICE_TYPE_GPU};
+use opencl3::device::{Device, CL_DEVICE_TYPE_GPU};
+use opencl3::platform::get_platforms;
 use opencl3::kernel::Kernel;
 use opencl3::memory::{Buffer, ClMem, CL_MEM_READ_WRITE};
 use opencl3::program::Program;
@@ -22,32 +23,68 @@ const AUTO_DIGITS: u64 = 100_000;
 pub enum Mode {
     Auto,
     Cpu,
-    Nvidia,
+    Gpu,
     Cuda,
 }
 
-static FILTER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-pub fn select(name: &str) -> Result<(), String> {
-    let value = name.trim().to_ascii_lowercase();
-    if value.is_empty() {
-        return Err("empty GPU name".into());
-    }
-    FILTER
-        .set(value)
-        .map_err(|_| "multiple GPU names supplied".into())
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Adapter {
+    pub id: String,
+    pub name: String,
+    pub bytes: u64,
 }
 
-pub fn rank(name: &str, bytes: usize) -> Option<(bool, usize)> {
-    preference(name, bytes, FILTER.get().map(String::as_str))
+impl Adapter {
+    pub fn new(api: &str, index: usize, name: &str, bytes: u64) -> Self {
+        Self {
+            id: format!("{api}:{index}"),
+            name: name.split_whitespace().collect::<Vec<_>>().join(" "),
+            bytes,
+        }
+    }
+
+    // Keep this format in sync with the desktop device chooser.
+    pub fn record(&self) -> String {
+        format!("{}\t{} MiB\t{}", self.id, self.bytes / 1_048_576, self.name)
+    }
+
+    fn matches(&self, id: Option<&str>, name: Option<&str>, expected: Option<&str>) -> bool {
+        id.is_none_or(|s| self.id == s)
+            && name.is_none_or(|s| self.name.to_ascii_lowercase().contains(&s.trim().to_ascii_lowercase()))
+            && expected.is_none_or(|s| self.record() == s)
+    }
 }
 
-fn preference(name: &str, bytes: usize, filter: Option<&str>) -> Option<(bool, usize)> {
-    let lower = name.to_ascii_lowercase();
-    if filter.is_some_and(|part| !lower.contains(part)) {
-        return None;
+pub fn parse_id(text: &str) -> Result<String, String> {
+    if let Some((kind, index)) = text.split_once(':') {
+        if matches!(kind, "cuda" | "opencl") && index.bytes().all(|x| x.is_ascii_digit()) {
+            if let Ok(i) = index.parse::<u32>() {
+                return Ok(format!("{kind}:{i}"));
+            }
+        }
     }
-    Some((lower.contains("rtx 5080"), bytes))
+    Err("use a GPU ID from --list-gpus, such as cuda:0 or opencl:0".into())
+}
+
+fn ordered(mut entries: Vec<Adapter>) -> Vec<Adapter> {
+    // Stable sort preserves driver order when two cards have the same memory.
+    entries.sort_by_key(|a| std::cmp::Reverse(a.bytes));
+    entries
+}
+
+fn candidates(cuda: bool) -> Result<Vec<Adapter>, String> {
+    if cuda {
+        crate::cuda::devices().map(ordered)
+    } else {
+        let devices = opencl_devices(false)?;
+        Ok(ordered(devices.into_iter().map(|(info, _)| info).collect()))
+    }
+}
+
+pub fn list() -> Vec<Adapter> {
+    let mut all = candidates(true).unwrap_or_default();
+    all.extend(candidates(false).unwrap_or_default());
+    all
 }
 
 enum Backend {
@@ -91,7 +128,9 @@ struct Session {
 }
 
 impl Accelerator {
-    pub fn start(mode: Mode, digits: u64, ui: &Progress) -> Result<Option<Self>, String> {
+    pub fn start(
+        mode: Mode, digits: u64, ui: &Progress, id: Option<&str>, name: Option<&str>,
+    ) -> Result<Option<Self>, String> {
         if mode == Mode::Cpu || (mode == Mode::Auto && digits < AUTO_DIGITS) {
             ui.note(if mode == Mode::Cpu {
                 "CPU selected by request."
@@ -100,15 +139,46 @@ impl Accelerator {
             });
             return Ok(None);
         }
-        let result = ui.stage("Test dedicated NVIDIA device", 0, |_| {
-            let native =
-                crate::cuda::Cuda::open().and_then(|d| Self::calibrate(Backend::Cuda(d), mode));
-            match native {
-                Err(e) if mode != Mode::Cuda => Driver::open(false)
-                    .and_then(|d| Self::calibrate(Backend::OpenCl(d), mode))
-                    .map_err(|fallback| format!("CUDA: {e}. OpenCL: {fallback}")),
-                other => other,
+        let expected = id.and_then(|_| std::env::var("PIFORGE_GPU_SIGNATURE").ok());
+        let result = ui.stage("Test dedicated GPU", 0, |_| {
+            let mut failures = Vec::new();
+            let mut slower = None;
+            // Probe CUDA first. Avoid loading an additional runtime when it wins.
+            for cuda in [true, false] {
+                if (!cuda && mode == Mode::Cuda) || id.is_some_and(|s| s.starts_with("cuda:") != cuda) {
+                    continue;
+                }
+                let devices = match candidates(cuda) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        failures.push(e);
+                        continue;
+                    }
+                };
+                for info in devices {
+                    if !info.matches(id, name, expected.as_deref()) {
+                        continue;
+                    }
+                    let driver = if cuda {
+                        crate::cuda::Cuda::open(&info).map(Backend::Cuda)
+                    } else {
+                        Driver::open(&info, false).map(Backend::OpenCl)
+                    };
+                    match driver.and_then(|d| Self::calibrate(d, mode)) {
+                        Ok((Some(active), report)) => return Ok((Some(active), report)),
+                        Ok((None, report)) => slower = Some(report),
+                        Err(e) => failures.push(format!("{} {}: {e}", info.id, info.name)),
+                    }
+                }
             }
+            if let Some(report) = slower {
+                return Ok((None, report));
+            }
+            let mut reason = "no usable matching dedicated GPU. Refresh the device list".to_owned();
+            if !failures.is_empty() {
+                reason.push_str(&format!(" ({})", failures.join(", ")));
+            }
+            Err(reason)
         });
         match result {
             Ok((active, report)) => {
@@ -118,16 +188,16 @@ impl Accelerator {
                     ui.note(if gpu.required {
                         "Dedicated GPU selected. Eligible products wait for the device."
                     } else {
-                        "Auto selected NVIDIA. Busy workers can also multiply on the CPU."
+                        "Auto selected GPU. Busy workers can also multiply on the CPU."
                     });
                 }
                 Ok(active)
             }
             Err(e) if mode == Mode::Auto => {
-                ui.note(&format!("CPU selected. NVIDIA unavailable ({e})."));
+                ui.note(&format!("CPU selected. GPU unavailable ({e})."));
                 Ok(None)
             }
-            Err(e) => Err(format!("NVIDIA initialization failed ({e}). Try --cpu.")),
+            Err(e) => Err(format!("GPU initialization failed ({e}). Try --cpu.")),
         }
     }
 
@@ -291,7 +361,7 @@ impl Accelerator {
 
     pub fn report(&self, ui: &Progress) {
         if let Ok(session) = self.session.lock() {
-            ui.note(&format!("{} products completed on NVIDIA", session.count));
+            ui.note(&format!("{} products completed on {}", session.count, session.driver.properties().0));
             if session.count == 0 {
                 ui.note("No eligible computation ran on the GPU. Device self-tests are excluded.");
             } else if matches!(&session.driver, Backend::Cuda(_)) {
@@ -360,31 +430,46 @@ fn message(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-impl Driver {
-    fn open(software_test: bool) -> Result<Self, String> {
-        if !cfg!(target_endian = "little") {
-            return Err("little-endian host required".into());
+fn opencl_devices(software_test: bool) -> Result<Vec<(Adapter, Device)>, String> {
+    if !cfg!(target_endian = "little") {
+        return Err("little-endian host required".into());
+    }
+    let testing = cfg!(test) && software_test;
+    let kind = if testing { opencl3::device::CL_DEVICE_TYPE_CPU } else { CL_DEVICE_TYPE_GPU };
+    let mut result = Vec::new();
+    let mut index = 0;
+    for platform in get_platforms().map_err(message)? {
+        // One platform without GPU support must not hide other vendors.
+        let Ok(ids) = platform.get_devices(kind) else { continue };
+        for raw in ids {
+            let d = Device::new(raw);
+            let slot = index;
+            index += 1;
+            if !d.endian_little().unwrap_or(false)
+                || (!testing && d.host_unified_memory().unwrap_or(true))
+                || !d.available().unwrap_or(false)
+                || !d.compiler_available().unwrap_or(false)
+            {
+                continue;
+            }
+            let (Ok(name), Ok(bytes)) = (d.name(), d.global_mem_size()) else { continue };
+            if name.trim().is_empty() || bytes < 65536 * 64
+                || d.max_mem_alloc_size().unwrap_or(0) < 65536 * 16
+            {
+                continue;
+            }
+            result.push((Adapter::new("opencl", slot, &name, bytes), d));
         }
-        let testing = cfg!(test) && software_test;
-        let kind = if testing {
-            opencl3::device::CL_DEVICE_TYPE_CPU
-        } else {
-            CL_DEVICE_TYPE_GPU
-        };
-        let device = get_all_devices(kind)
-            .map_err(message)?
-            .into_iter()
-            .map(Device::new)
-            .filter(|d| testing || d.vendor_id().ok() == Some(0x10de))
-            .filter(|d| d.endian_little().unwrap_or(false))
-            .filter(|d| testing || !d.host_unified_memory().unwrap_or(true))
-            .filter_map(|d| {
-                let score = rank(&d.name().ok()?, d.global_mem_size().ok()? as usize)?;
-                Some((score, d))
-            })
-            .max_by_key(|(score, _)| *score)
+    }
+    Ok(result)
+}
+
+impl Driver {
+    fn open(wanted: &Adapter, software_test: bool) -> Result<Self, String> {
+        let device = opencl_devices(software_test)?.into_iter()
+            .find(|(info, _)| info == wanted)
             .map(|(_, d)| d)
-            .ok_or("no compatible OpenCL device")?;
+            .ok_or("selected OpenCL device is no longer available")?;
         let name = device.name().map_err(message)?;
         // Each transform point needs 32 bytes. Reserve at most half the
         // reported global memory and respect the largest single allocation.
@@ -558,12 +643,21 @@ mod tests {
     use crate::engine::{calculate, calculate_with, Formula};
 
     #[test]
-    fn prefer_5080_and_honor_filter() {
-        assert!(
-            preference("NVIDIA RTX 5080 Laptop GPU", 16, None)
-                > preference("NVIDIA RTX A6000", 48, None)
-        );
-        assert!(preference("NVIDIA RTX 4090", 24, Some("5080")).is_none());
+    fn supports_multiple_models_and_distinct_slots() {
+        let a = Adapter::new("cuda", 0, "NVIDIA GeForce RTX 5080 Laptop GPU", 16 << 30);
+        let b = Adapter::new("cuda", 1, "NVIDIA RTX A6000", 48 << 30);
+        let twin = Adapter::new("cuda", 2, &b.name, b.bytes);
+        let amd = Adapter::new("opencl", 0, " AMD Radeon\tRX 7900 XTX\n", 24 << 30);
+        let arc = Adapter::new("opencl", 1, "Intel Arc A770", 16 << 30);
+        assert!(a.matches(None, Some("5080"), None));
+        assert!(!b.matches(None, Some("5080"), None));
+        assert!(!b.matches(Some("cuda:2"), None, None));
+        assert!(!b.matches(Some("cuda:1"), None, Some(&a.record())));
+        assert_eq!(ordered(vec![a.clone(), b.clone(), twin.clone()]), [b, twin, a]);
+        assert_eq!(amd.record(), "opencl:0\t24576 MiB\tAMD Radeon RX 7900 XTX");
+        assert!(amd.matches(Some("opencl:0"), Some("rAdEon"), None));
+        assert!(arc.matches(None, Some("Arc"), None));
+        assert!(!arc.matches(Some("cuda:1"), None, None));
     }
 
     #[test]
@@ -600,14 +694,17 @@ mod tests {
     #[test]
     fn opencl_end_to_end() {
         // The Linux CI job sets this to "cpu" for PoCL. Developers can
-        // request "nvidia" to test the installed vendor GPU explicitly.
+        // request "gpu" to test an installed dedicated GPU explicitly.
         let Ok(target) = std::env::var("PIFORGE_TEST_OPENCL") else {
             return;
         };
-        assert!(matches!(target.as_str(), "cpu" | "nvidia"));
-        let driver = Driver::open(target == "cpu").unwrap();
+        assert!(matches!(target.as_str(), "cpu" | "gpu" | "nvidia"));
+        let software = target == "cpu";
+        let adapters = opencl_devices(software).unwrap();
+        let info = &adapters.first().expect("OpenCL test device").0;
+        let driver = Driver::open(info, software).unwrap();
         let (device, report) =
-            Accelerator::calibrate(Backend::OpenCl(driver), Mode::Nvidia).unwrap();
+            Accelerator::calibrate(Backend::OpenCl(driver), Mode::Gpu).unwrap();
         eprintln!("{report}");
         let device = device.unwrap();
         {

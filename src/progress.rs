@@ -90,7 +90,7 @@ impl Progress {
 
     fn desktop_stage<T>(&self, label: &str, total: u64, work: impl FnOnce(&AtomicU64) -> T) -> T {
         let code = match label {
-            "Test dedicated NVIDIA device" => "device",
+            "Test dedicated GPU" => "device",
             "Read and verify checkpoint" => "load",
             "Combine saved prefix and new terms" => "merge",
             "Recheck saved series" | "Audit binary splitting" => "audit",

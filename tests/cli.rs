@@ -218,3 +218,20 @@ fn desktop_progress_separates_formatting_from_publication() {
     assert!(!refused.status.success());
     assert!(!String::from_utf8_lossy(&refused.stderr).contains("published"));
 }
+
+#[test]
+fn list_gpus_and_reject_unavailable_slots() {
+    let out = success(pi().arg("--list-gpus").output().unwrap());
+    for line in String::from_utf8(out).unwrap().lines() {
+        let parts: Vec<_> = line.split('\t').collect();
+        assert_eq!(parts.len(), 3);
+        assert!(parts[0].starts_with("cuda:") || parts[0].starts_with("opencl:"));
+        assert!(parts[1].ends_with(" MiB"));
+        assert!(!parts[2].is_empty());
+    }
+    for id in ["cuda:4294967295", "opencl:4294967295"] {
+        let r = pi().args(["10", "--gpu-device", id, "--stdout"]).output().unwrap();
+        assert!(!r.status.success());
+        assert!(r.stdout.is_empty());
+    }
+}
