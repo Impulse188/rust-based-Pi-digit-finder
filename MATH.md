@@ -91,3 +91,32 @@ The program limits N to 2²⁶. Every coefficient is at most 2²⁵ × 65,535²,
 The forward transforms leave data in bit-reversed order. The matching inverse restores natural order without an extra permutation. The device caches twiddle factors, and each stage uses disjoint pairs with the in-order command queue separating stages. The CPU propagates carries and checks coefficient bounds, padding, the final carry and both product residues. The modular checks use different primes from the transforms.
 
 The device buffers require 32N bytes, at most 2 GiB. The program also respects the device's reported single-allocation limit and caps total buffer storage at half of reported global memory. Unsupported, highly unbalanced, very small and concurrent products use the CPU. Host memory is also required for returned coefficients and carry propagation.
+
+
+## GPU-assisted root, division and output conversion
+
+The accelerated path keeps the same truncation bound and the same audits. GPU products use the two-prime convolution and carry checks above. All operations below use integers. In each case an approximation only proposes a candidate. The remainder determines whether it can be used.
+
+### Root
+
+Let A = 10^w, F = 10005 and n be the bit length of A plus 64. Approximate 2^n / √F by Newton iteration. At precision m ≈ n/2 + 16 let v approximate 2^m / √F. The next estimate is
+
+```text
+floor(v (3 × 2^(2m) − F v²) / 2^(3m + 1 − n)).
+```
+
+At small precision use the integer square root of floor(2^(2m) / F). Multiplying the resulting inverse root by A F and shifting right by n proposes s. Evaluate r = F A² − s² and allow one increment of s with the corresponding subtraction of 2s + 1 from r. The result must satisfy 0 ≤ r ≤ 2s. The root audit then independently checks the identity in both residue fields.
+
+### Division
+
+For a b-bit positive divisor d and x < 2^(2b), let D = d × 2^64 and n = b + 64. Use Newton iteration to approximate 2^(2n) / D from below. With m ≈ n/2 + 16, v is the recursively computed reciprocal of the leading m bits of D. The unrounded update at the higher precision is
+
+```text
+v (2^(n+m+1) − D v) / 2^(2m).
+```
+
+The code drops m − 8 low bits from the second factor and shifts the product by m + 8 bits. Lower precision uses direct integer division. If the resulting reciprocal is I, the proposed quotient is floor(floor(x / 2^(b−64)) I / 2^(b+128)). Compute r = x − q d, increment q at most once and reduce r accordingly. A negative remainder or one still at least d stops the calculation. The accepted identity x = q d + r with 0 ≤ r < d uniquely determines both values.
+
+### Converting to decimal
+
+Pad the requested width with leading zeros so it splits into equal blocks. Each internal node of width 2k uses d = 10^k. The dividend is less than d², so the division bound holds. All nodes at a level share a divisor and reciprocal. The CPU formats the leaf blocks in parallel. Before dropping the extra padding, PiForge checks that it consists only of zeros. The existing decimal audit compares the assembled digits to the binary integer modulo both independent primes.

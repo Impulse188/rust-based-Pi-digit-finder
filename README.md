@@ -1,4 +1,4 @@
-# PiForge 2.0
+# PiForge 2.1
 
 Calculate π to a chosen number of decimal places with parallel CPU workers and optional NVIDIA acceleration. PiForge uses Chudnovsky binary splitting, exact integer arithmetic and an optional second calculation with Ramanujan's formula.
 
@@ -6,7 +6,7 @@ Calculate π to a chosen number of decimal places with parallel CPU workers and 
 
 ## Run on Windows
 
-1. Sign into GitHub and open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml). Open a successful run and download **PiForge-2-Windows-x64** under **Artifacts**.
+1. Sign into GitHub and open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml). Open a successful run and download **PiForge-2.1-Windows-x64** under **Artifacts**.
 2. Extract the ZIP to a writable folder. Double-click **Start PiForge.cmd**.
 3. Enter a count such as `50000`, `250k` or `1m`. Accept the defaults for a full calculation. Choose device **1** to require the dedicated RTX 5080. Choose **Y** for the slower check with a second formula. Press Enter for the standard checks.
 4. Open the resulting text file. Entering the same count again lets you check the existing file or choose a new name.
@@ -44,7 +44,23 @@ PiForge loads the NVIDIA driver and embedded PTX at runtime. It excludes integra
 
 - **Automatic** mode probes at 100,000 places and above. It measures exact products on the CPU and GPU, checks the results, and enables acceleration when a tested GPU product takes less than 90% of CPU time. It can stay on the CPU.
 - **`--cuda --gpu-name 5080`** requires a dedicated matching NVIDIA device and the native CUDA driver. A failed device test or driver error stops output. **`--gpu`** also permits NVIDIA OpenCL fallback. **`--cpu`** skips GPU probing.
-- A 24-thread machine uses the available logical processors by default. `--threads 8` limits CPU workers. The CPU handles small, very asymmetric or oversized products, and workers continue on the CPU while a GPU dispatch is in flight. Tiny calculations can have no eligible GPU work. The square root, division, decimal conversion and second formula run on the CPU.
+- **Option 1** sets `--cuda --gpu-name 5080`. The startup line confirms the name filter. Eligible multiplications wait for the device if another worker is using it. Auto keeps other workers computing on the CPU. Compare elapsed times on your machine since queueing for a GPU can slow some workloads.
+- A 24-thread machine uses the available logical processors by default. `--threads 8` limits CPU workers. CPU work includes small products, audits, the final formatting of decimal blocks and the independent Ramanujan check. In explicit GPU mode the final numerator product runs on the GPU even for tiny jobs if it fits.
+- When acceleration is enabled, jobs from about 100,000 places that fit the device transform limit can use GPU products for the square root, division and parallel decimal conversion. The program checks exact remainders. If the requested precision exceeds the device capacity for these stages, PiForge retains the CPU algorithms for them and continues to offload eligible series products.
+
+### Check what the RTX 5080 did
+
+Run this in PowerShell to compare a ten-million-place CPU calculation and a GPU-assisted one. Neither run writes a digits file.
+
+```powershell
+.\piforge.exe 10m --benchmark --cuda --gpu-name 5080
+```
+
+Read the device name and the `products completed on NVIDIA` total. Each stage displays its own product count and CUDA event time when work reaches CUDA. These counts exclude startup tests. CUDA events measure elapsed time on the compute stream between the start of unpacking and the end of reconstruction. They exclude the input and output transfers and the CPU carry checks. They can include scheduling gaps. The timing is in milliseconds, separate from overall elapsed time and device-wide utilization.
+
+In Windows Task Manager, open **Performance**, select the **NVIDIA GeForce RTX 5080 Laptop GPU**, and click a graph title to choose **CUDA** or **Compute** if available. Windows can display other GPU engines by default. Alternatively, run `nvidia-smi -lms 250` in a separate terminal and press Ctrl+C to stop it. Brief bursts can be hard to see on a sampled graph. An integrated graphics graph can show unrelated activity.
+
+See [Microsoft's Task Manager guide](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/), [NVIDIA system monitoring](https://docs.nvidia.com/deploy/nvidia-smi/index.html) and [CUDA events](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__EVENT.html).
 
 Use a recent NVIDIA driver. The binary requires no CUDA Toolkit. The [kernel workflow](.github/workflows/cuda.yml) rebuilds the PTX from the CUDA source with NVIDIA NVRTC and checks it with ptxas. For an actual hardware test from source, set `$env:PIFORGE_TEST_CUDA = '1'` and run `cargo test --release --bin piforge cuda::tests -- --nocapture`. CI also runs the OpenCL arithmetic through PoCL on a CPU. These checks do not measure performance on a physical NVIDIA card.
 
@@ -121,7 +137,7 @@ For a build tuned to the CPU of the machine where it will run, set `RUSTFLAGS` t
 The tests include reference digests at 15 precisions, forced arithmetic errors, ambiguous guard digits, agreement across worker counts, changed digits, file length errors and overwrite protection. The Windows workflow also runs the optimized executable, checks the million-place file against the reference SHA-256 and verifies that file with the second formula.
 
 
-The Linux job also checks a ten-million-place CPU result against the MPFR SHA-256 `000ef6ea6a6996252017f7a7698d386bfb5fe9539493c7667cc99a6d6e96b6f1`. To regenerate that value with the same directed-rounding method, run this command in the `reference` directory on 64-bit Linux with libmpfr.so.6 installed.
+An additional Windows test checks the GPU-assisted algorithms at ten million digits with CPU multiplication standing in for hardware. The Linux job checks a ten-million-place CPU result against the MPFR SHA-256 `000ef6ea6a6996252017f7a7698d386bfb5fe9539493c7667cc99a6d6e96b6f1`. To regenerate that value with the same directed-rounding method, run this command in the `reference` directory on 64-bit Linux with libmpfr.so.6 installed.
 
 ```sh
 python3 -c 'from generate import exact, sha256; print(sha256(b"3."+exact(10000000)[1:]+bytes([10])).hexdigest())'
