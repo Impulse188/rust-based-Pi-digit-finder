@@ -1,4 +1,4 @@
-use crate::engine::MAX_DIGITS;
+use crate::{engine::MAX_DIGITS, gpu::Mode};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
@@ -6,7 +6,7 @@ const HELP: &str = "\
 PiForge 1.0  |  Calculate and check the decimal digits of pi
 
   piforge                               Interactive mode
-  piforge DIGITS [-o FILE | --stdout] [--verify] [--threads N] [--quiet]
+  piforge DIGITS [-o FILE | --stdout] [--verify] [--gpu | --cpu] [--threads N] [--quiet]
   piforge DIGITS --check FILE [--threads N] [--quiet]
 
 DIGITS counts places after the decimal point. Examples: 50, 100_000, 500k, 1m
@@ -16,6 +16,8 @@ The result is truncated. The default file is pi-DIGITS.txt in this folder.
       --stdout        Send just the digits and one newline to standard output.
       --verify        Also recompute every digit with Ramanujan's formula.
       --check FILE    Check an existing file with Ramanujan's formula.
+      --gpu           Require NVIDIA OpenCL and try eligible large products.
+      --cpu           Disable automatic NVIDIA testing at 1m places and up.
   -j, --threads N     Use 1 to 256 workers. The default uses available CPUs.
   -q, --quiet         Hide progress and success messages.
   -h, --help          Show this help.
@@ -39,6 +41,7 @@ pub struct Options {
     pub verify: bool,
     pub quiet: bool,
     pub threads: usize,
+    pub mode: Mode,
 }
 
 fn precision(input: &str) -> Result<u64, String> {
@@ -105,12 +108,13 @@ fn interactive() -> Result<Options, String> {
         }
     }
     let target = if check { Target::Check(path) } else { Target::Save(path) };
-    Ok(Options { digits, target, verify, quiet: false, threads: 0 })
+    Ok(Options { digits, target, verify, quiet: false, threads: 0, mode: Mode::Auto })
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let mut args = args;
     let mut count = None;
+    let mut mode = Mode::Auto;
     let mut target = None;
     let (mut verify, mut quiet, mut threads) = (false, false, 0);
     while let Some(arg) = args.next() {
@@ -121,6 +125,12 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
                 return Ok(None);
             }
             "--verify" => verify = true,
+            "--gpu" | "--cpu" => {
+                if mode != Mode::Auto {
+                    return Err("supply only one of --gpu and --cpu".into());
+                }
+                mode = if arg == "--gpu" { Mode::Nvidia } else { Mode::Cpu };
+            }
             "-q" | "--quiet" => quiet = true,
             "-j" | "--threads" => {
                 if threads != 0 {
@@ -151,10 +161,13 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
     }
     let digits = count.ok_or("supply the number of decimal places. See --help")?;
     let target = target.unwrap_or_else(|| Target::Save(default_path(digits)));
+    if mode == Mode::Nvidia && matches!(&target, Target::Check(_)) {
+        return Err("--check always uses the CPU. Omit --gpu".into());
+    }
     if verify && matches!(&target, Target::Check(_)) {
         return Err("--check already uses the second formula. Omit --verify".into());
     }
-    Ok(Some(Options { digits, target, verify, quiet, threads }))
+    Ok(Some(Options { digits, target, verify, quiet, threads, mode }))
 }
 
 pub fn read() -> Result<Option<Options>, String> {
@@ -189,7 +202,7 @@ mod tests {
 
     #[test]
     fn rejects_conflicts_and_missing_values() {
-        for s in ["12 --stdout -o x", "2 --check x --verify", "--quiet", "10 20",
+        for s in ["10 --gpu --cpu", "10 --gpu --check x", "12 --stdout -o x", "2 --check x --verify", "--quiet", "10 20",
             "1 -j 0", "1 --threads 257", "1 -o", "1 --check --quiet", "4 --bogus"]
         {
             assert!(parse(s.split_whitespace().map(String::from)).is_err(), "{s}");

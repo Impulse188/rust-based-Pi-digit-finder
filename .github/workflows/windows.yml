@@ -20,7 +20,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Select stable Rust
@@ -47,13 +47,38 @@ jobs:
           New-Item -ItemType Directory -Path dist
           Copy-Item -Path "target/release/piforge.exe","Start PiForge.cmd","QuickStart.txt" -Destination dist
           (Get-FileHash -Algorithm SHA256 dist/piforge.exe).Hash
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: PiForge-Windows-x64
           path: dist/
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Rust-build-lock
           path: Cargo.lock
           if-no-files-found: error
+
+  opencl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install a software OpenCL device for kernel tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pocl-opencl-icd ocl-icd-libopencl1
+      - name: Exercise the same kernels via PoCL and compare 100,000 places
+        env:
+          PIFORGE_TEST_OPENCL: cpu
+        run: cargo test --release --bin piforge gpu::tests -- --nocapture
+      - name: Save build inputs for review
+        run: cargo fmt --all
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Rust-formatted-sources
+          path: |
+            src
+            tests
+            Cargo.lock

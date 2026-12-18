@@ -18,3 +18,16 @@ The count excludes the leading 3. PiForge truncates the decimal expansion.
 Each file has one LF newline. Editing or resaving may alter the bytes.
 Keep the extracted folder writable. Large computations need extra memory.
 Progress percentages refer to series work. The other stages show elapsed time.
+
+NVIDIA acceleration
+For 1m places and above, PiForge checks for an NVIDIA OpenCL device and
+times large integer multiplication locally. Automatic mode enables the GPU
+only if a sample beats the CPU by 10%. Smaller jobs stay on the CPU.
+To request the device explicitly or to run a CPU baseline, use PowerShell.
+
+  .\piforge.exe 1m --gpu --verify -o gpu.txt
+  .\piforge.exe 1m --cpu --verify -o cpu.txt
+
+The GPU accelerates eligible large products. The CPU keeps working on other
+products and handles the independent verification. Install a current NVIDIA
+driver with OpenCL support. No separate CUDA Toolkit is needed.

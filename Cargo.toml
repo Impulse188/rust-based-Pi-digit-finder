@@ -7,6 +7,7 @@ description = "Parallel calculation and verification of decimal digits of pi"
 publish = false
 
 [dependencies]
+opencl3 = { version = "=0.12.3", features = ["dynamic"] }
 malachite-base = "=0.9.1"
 malachite-nz = "=0.9.1"
 rayon = "1.10"

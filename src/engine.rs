@@ -1,5 +1,5 @@
 //! Exact integer binary splitting and decimal certification. See MATH.md.
-use crate::{audit, progress::Progress};
+use crate::{audit, gpu::{self, Accelerator}, progress::Progress};
 use malachite_base::num::arithmetic::traits::{DivMod, Pow, SqrtRem};
 use malachite_nz::natural::Natural;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -63,11 +63,11 @@ pub(crate) struct Triple {
     pub t: Natural,
 }
 
-fn merge(l: Triple, r: Triple, subtract: bool, parallel: bool) -> Triple {
+fn merge(l: Triple, r: Triple, subtract: bool, parallel: bool, device: Option<&Accelerator>) -> Triple {
     let ((mut t, rhs), (p, q)) = if parallel {
         rayon::join(
-            || rayon::join(|| &l.t * &r.q, || &l.p * &r.t),
-            || rayon::join(|| &l.p * &r.p, || &l.q * &r.q),
+            || rayon::join(|| gpu::multiply(device, &l.t, &r.q), || gpu::multiply(device, &l.p, &r.t)),
+            || rayon::join(|| gpu::multiply(device, &l.p, &r.p), || gpu::multiply(device, &l.q, &r.q)),
         )
     } else {
         ((l.t * &r.q, &l.p * r.t), (l.p * r.p, l.q * r.q))
@@ -86,7 +86,7 @@ fn units(n: u64) -> u64 {
     n * (u64::from(cap.ilog2()) + 2) - cap
 }
 
-fn split(f: Formula, lo: u64, hi: u64, counter: &AtomicU64) -> Triple {
+fn split(f: Formula, lo: u64, hi: u64, counter: &AtomicU64, device: Option<&Accelerator>) -> Triple {
     let len = hi - lo;
     if len == 1 {
         return f.leaf(lo);
@@ -94,14 +94,14 @@ fn split(f: Formula, lo: u64, hi: u64, counter: &AtomicU64) -> Triple {
     let mid = lo + len / 2;
     let (l, r) = if len >= PARALLEL {
         rayon::join(
-            || split(f, lo, mid, counter),
-            || split(f, mid, hi, counter),
+            || split(f, lo, mid, counter, device),
+            || split(f, mid, hi, counter, device),
         )
     } else {
-        (split(f, lo, mid, counter), split(f, mid, hi, counter))
+        (split(f, lo, mid, counter, device), split(f, mid, hi, counter, device))
     };
     let subtract = f == Formula::Chudnovsky && (mid - lo) % 2 == 1;
-    let result = merge(l, r, subtract, len >= 4 * PARALLEL);
+    let result = merge(l, r, subtract, len >= 4 * PARALLEL, device);
     if len > BATCH {
         // Account for small subtrees here, avoiding a shared write per term.
         let mut completed = len;
@@ -126,12 +126,12 @@ fn scaled_root(f: Formula, w: u64) -> Result<(Natural, audit::Residues), String>
     Ok((s, check))
 }
 
-fn attempt(f: Formula, d: u64, guard: u64, ui: &Progress) -> Result<Option<String>, String> {
+fn attempt(f: Formula, d: u64, guard: u64, ui: &Progress, device: Option<&Accelerator>) -> Result<Option<String>, String> {
     let w = d + guard;
     let n = f.terms(w);
     let label = format!("{f:?}  {n} terms");
     let sum = ui.stage(&label, units(n), |counter| {
-        let sum = split(f, 0, n, counter);
+        let sum = split(f, 0, n, counter, device);
         if n <= BATCH {
             counter.store(units(n), Relaxed);
         }
@@ -147,7 +147,7 @@ fn attempt(f: Formula, d: u64, guard: u64, ui: &Progress) -> Result<Option<Strin
     drop(p);
     let (y, digest) = ui.stage("Scale, divide and check remainders", 0, |_| {
         let (num, den) = match f {
-            Formula::Chudnovsky => (root * Natural::from(426_880u32) * q, t),
+            Formula::Chudnovsky => (gpu::multiply(device, &(root * Natural::from(426_880u32)), &q), t),
             Formula::Ramanujan => (root * Natural::from(9801u32) * q, t * Natural::from(40u8)),
         };
         let (y, rem) = num.div_mod(&den);
@@ -184,11 +184,15 @@ fn attempt(f: Formula, d: u64, guard: u64, ui: &Progress) -> Result<Option<Strin
 }
 
 pub fn calculate(f: Formula, d: u64, ui: &Progress) -> Result<String, String> {
+    calculate_with(f, d, ui, None)
+}
+
+pub fn calculate_with(f: Formula, d: u64, ui: &Progress, device: Option<&Accelerator>) -> Result<String, String> {
     if d > MAX_DIGITS {
         return Err(format!("maximum supported decimal count is {MAX_DIGITS}"));
     }
     for guard in [16, 32, 64, 128, 256] {
-        if let Some(text) = attempt(f, d, guard, ui)? {
+        if let Some(text) = attempt(f, d, guard, ui, device)? {
             return Ok(text);
         }
         if guard < 256 {
@@ -207,8 +211,8 @@ mod tests {
         let ui = Progress::new(false);
         for f in [Formula::Chudnovsky, Formula::Ramanujan] {
             for d in [4, 31] {
-                assert_eq!(attempt(f, d, 1, &ui).unwrap(), None);
-                let result = attempt(f, d, 2, &ui).unwrap().unwrap();
+                assert_eq!(attempt(f, d, 1, &ui, None).unwrap(), None);
+                let result = attempt(f, d, 2, &ui, None).unwrap().unwrap();
                 assert_eq!(result, format!("{}\n", &PREFIX[..d as usize + 2]));
             }
         }
@@ -229,7 +233,7 @@ mod tests {
     fn progress_covers_uneven_subtrees() {
         for n in [65, 99, 127, 128, 129, 2049, 4097] {
             let done = AtomicU64::new(0);
-            let sum = split(Formula::Chudnovsky, 0, n, &done);
+            let sum = split(Formula::Chudnovsky, 0, n, &done, None);
             assert_eq!(done.load(Relaxed), units(n));
             audit::series(Formula::Chudnovsky, n, &sum).unwrap();
         }

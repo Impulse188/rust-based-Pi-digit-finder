@@ -1,9 +1,11 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod audit;
 mod cli;
 mod engine;
 mod files;
+#[allow(unsafe_code)]
+mod gpu;
 mod progress;
 
 use cli::{Options, Target};
@@ -13,7 +15,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 fn run(options: Options) -> Result<(), String> {
-    let Options { digits, target, verify, quiet, threads } = options;
+    let Options { digits, target, verify, quiet, threads, mode } = options;
     let ui = Progress::new(!quiet);
     if let Target::Save(path) = &target {
         files::ensure_new(path)?;
@@ -35,7 +37,11 @@ fn run(options: Options) -> Result<(), String> {
         return Ok(());
     }
 
-    let text = calculate(Formula::Chudnovsky, digits, &ui)?;
+    let device = gpu::Accelerator::start(mode, digits, &ui)?;
+    let text = engine::calculate_with(Formula::Chudnovsky, digits, &ui, device.as_ref())?;
+    if let Some(gpu) = device {
+        gpu.report(&ui);
+    }
     ui.note("Arithmetic, decimal conversion and reference prefix passed.");
     if verify {
         let other = calculate(Formula::Ramanujan, digits, &ui)?;
