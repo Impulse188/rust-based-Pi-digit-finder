@@ -69,13 +69,18 @@ impl Progress {
         msg
     }
 
-    pub fn elapsed(&self) -> f64 {
-        self.start.elapsed().as_secs_f64()
+    fn elapsed(&self) -> String {
+        let elapsed = self.start.elapsed();
+        if elapsed.as_secs() < 60 {
+            format!("{}.{:03}", elapsed.as_secs(), elapsed.subsec_millis())
+        } else {
+            format!("{:.2}", elapsed.as_secs_f64())
+        }
     }
 
     pub fn note(&self, message: &str) {
         if self.enabled {
-            let _ = writeln!(io::stderr(), "{:>8.2}s  {message}", self.elapsed());
+            let _ = writeln!(io::stderr(), "{:>8}s  {message}", self.elapsed());
         }
     }
 
@@ -154,7 +159,7 @@ impl Progress {
                     };
                     let _ = write!(
                         io::stderr(),
-                        "\r{:>8.2}s  {label}  {status}  {}",
+                        "\r{:>8}s  {label}  {status}  {}",
                         self.elapsed(),
                         self.activity(before)
                     );
@@ -163,7 +168,7 @@ impl Progress {
                         _ => break,
                     }
                 }
-                let _ = write!(io::stderr(), "\r{:>8.2}s  {label}  ", self.elapsed());
+                let _ = write!(io::stderr(), "\r{:>8}s  {label}  ", self.elapsed());
                 let suffix = if total == 0 {
                     ""
                 } else {

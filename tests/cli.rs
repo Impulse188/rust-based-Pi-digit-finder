@@ -86,7 +86,12 @@ fn file_check_catches_changes_and_never_overwrites() {
 #[test]
 fn clean_stdout_progress_on_stderr() {
     let result = pi().args(["3", "--stdout"]).output().unwrap();
-    assert!(String::from_utf8_lossy(&result.stderr).contains("Chudnovsky"));
+    let log = String::from_utf8_lossy(&result.stderr);
+    assert!(log.contains("Chudnovsky"));
+    let stamp = log.split_whitespace().next().unwrap().strip_suffix('s').unwrap();
+    let (_, fraction) = stamp.split_once('.').unwrap();
+    assert_eq!(fraction.len(), 3);
+    assert!(fraction.bytes().all(|digit| digit.is_ascii_digit()));
     assert_eq!(success(result), b"3.141\n".to_vec());
 }
 

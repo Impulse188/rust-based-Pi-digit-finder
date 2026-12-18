@@ -105,7 +105,7 @@
                           VerticalAlignment="Center" HorizontalAlignment="Center" Stretch="Uniform" Width="22" Height="19"/>
                 </Border>
                 <TextBlock Text="PiForge" FontSize="21" FontWeight="SemiBold" Margin="11,0,0,1"/>
-                <TextBlock Text="3.1" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
+                <TextBlock Text="3.1.1" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button Name="OpenSession" Style="{StaticResource bare}" ToolTip="Choose a session.piforge file">
                         <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8E5;" Margin="0,0,8,0"/><TextBlock Text="Open session"/></StackPanel>
@@ -260,7 +260,7 @@
                             </Border>
                         </Border>
                         <UniformGrid Name="Statistics" Grid.Row="3" Rows="1" Margin="0,18,0,0">
-                            <StackPanel><TextBlock Text="Batch elapsed" Style="{StaticResource hint}"/><TextBlock Name="Elapsed" Text="00:00" Style="{StaticResource metric}"/></StackPanel>
+                            <StackPanel><TextBlock Text="Batch elapsed" Style="{StaticResource hint}"/><TextBlock Name="Elapsed" Text="00:00.000" Style="{StaticResource metric}"/></StackPanel>
                             <StackPanel><TextBlock Text="Time left (est.)" Style="{StaticResource hint}"/><TextBlock Name="Eta" Text="—" Style="{StaticResource metric}"/></StackPanel>
                             <StackPanel ToolTip="Decimal positions converted in this batch, before the final checks">
                                 <TextBlock Text="Converted" Style="{StaticResource hint}"/><TextBlock Name="Converted" Text="0" Style="{StaticResource metric}"/></StackPanel>

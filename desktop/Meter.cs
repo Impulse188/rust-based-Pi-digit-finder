@@ -104,7 +104,8 @@ namespace PiForge
             }
         }
 
-        internal void Tick(double now)
+        // The live clocks can update more often than the graph.
+        internal bool Tick(double now)
         {
             Elapsed = now;
             if (active) {
@@ -121,9 +122,11 @@ namespace PiForge
             }
             if (forecast > 0 && Fraction > .005) {
                 double remaining = Math.Max(forecast - now, (1 - Fraction) * forecast * .4);
-                Remaining = Math.Max(1, remaining);
+                Remaining = Math.Max(.001, remaining);
             }
-            if (now - Points[Points.Count - 1].X >= .15) Add(now);
+            if (now - Points[Points.Count - 1].X < .15) return false;
+            Add(now);
+            return true;
         }
 
         void Add(double now)

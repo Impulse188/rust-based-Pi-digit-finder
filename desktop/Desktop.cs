@@ -154,12 +154,15 @@ namespace PiForge
             if (scanDevices) Window.Loaded += async delegate { await Scan(); };
             U<Canvas>("Plot").SizeChanged += delegate { Draw(); };
             U<Border>("TrackBar").SizeChanged += delegate { Render(); };
-            timer.Interval = TimeSpan.FromMilliseconds(150);
             timer.Tick += delegate {
-                if (Meter != null && clock.IsRunning) {
-                    Meter.Tick(clock.Elapsed.TotalSeconds);
-                    Render();
-                }
+                if (Meter == null || !clock.IsRunning) return;
+                // Read the stopwatch directly. A late UI tick must never lose time.
+                bool redraw = Meter.Tick(clock.Elapsed.TotalSeconds);
+                if (redraw) Render();
+                else RenderClocks();
+                bool precise = Meter.Elapsed < 60 || (Meter.Remaining >= 0 && Meter.Remaining < 60);
+                var interval = TimeSpan.FromMilliseconds(precise ? 33 : 150);
+                if (timer.Interval != interval) timer.Interval = interval;
             };
             Reset();
         }
@@ -435,9 +438,10 @@ namespace PiForge
                     var meter = new Meter(Data.Size, Data.Next, Data.Verify, previous, previousEnd);
                     Meter = meter;
                     Box("Offset").Text = Data.Next.ToString(En);
+                    Refresh();
+                    timer.Interval = TimeSpan.FromMilliseconds(33);
                     clock.Restart();
                     timer.Start();
-                    Refresh();
                     Action<string> feed = line => {
                         double seconds = clock.Elapsed.TotalSeconds;
                         Window.Dispatcher.BeginInvoke(new Action(() => {
@@ -476,14 +480,28 @@ namespace PiForge
             }
         }
 
-        static string Clock(double seconds)
+        internal static string Clock(double seconds, bool precise = true)
         {
             if (seconds < 0) return "—";
-            if (seconds > 0 && seconds < 1) return "< 1s";
+            if (precise && seconds < 60) {
+                // Convert completed milliseconds only. FromSeconds on .NET
+                // Framework rounds to the nearest ms and can show 60 too early.
+                long ms = (long)((decimal)seconds * 1000);
+                return TimeSpan.FromMilliseconds(ms).ToString(@"mm\:ss\.fff", En);
+            }
             if (seconds > 86400 * 999) return "> 999 days";
             var time = TimeSpan.FromSeconds(Math.Floor(seconds));
             if (time.TotalDays >= 1) return time.Days + "d " + time.Hours + "h " + time.Minutes + "m";
             return time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss" : @"mm\:ss", En);
+        }
+
+        void RenderClocks()
+        {
+            var m = Meter;
+            T("Elapsed").Text = Clock(m == null ? 0 : m.Elapsed);
+            double left = m == null ? -1 : m.Remaining;
+            T("Eta").Text = left < 0 && Running ? "Measuring…" :
+                Clock(left >= 60 ? Math.Ceiling(left) : left);
         }
 
         internal void Render()
@@ -501,8 +519,7 @@ namespace PiForge
             T("Count").ToolTip = "Estimated work expressed as digits. Only Total saved counts checked output.";
             T("Percent").Text = (100 * fraction).ToString("0.#", En) + "%";
             U<Border>("FillBar").Width = U<Border>("TrackBar").ActualWidth * fraction;
-            T("Elapsed").Text = Clock(m == null ? 0 : m.Elapsed);
-            T("Eta").Text = m == null ? "—" : m.Remaining < 0 && Running ? "Measuring…" : Clock(Math.Ceiling(m.Remaining));
+            RenderClocks();
             T("Converted").Text = N(m == null ? 0 : m.Converted);
             T("Saved").Text = N(saved);
             T("Saved").ToolTip = N(saved) + " decimal places saved in this session";
@@ -555,7 +572,12 @@ namespace PiForge
             for (int i = 0; i <= 4; i++) {
                 double left = x + w * i / 4;
                 double t = span * i / 4;
-                if (!empty || i == 0) Label(plot, span < 10 ? t.ToString("0.##", En) + "s" : Clock(t), left, top + h + 7, i == 4 ? 1 : .5);
+                if (!empty || i == 0) {
+                    string label = span < 60
+                        ? (Decimal.Truncate((decimal)t * 1000) / 1000).ToString("0.###", En) + "s"
+                        : Clock(t, false);
+                    Label(plot, label, left, top + h + 7, i == 4 ? 1 : .5);
+                }
             }
             if (empty) return;
             var curve = new System.Windows.Shapes.Polyline {

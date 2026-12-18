@@ -1,4 +1,4 @@
-PiForge Desktop 3.1  |  Windows x64
+PiForge Desktop 3.1.1  |  Windows x64
 
 Extract the entire ZIP, then open PiForge Desktop.exe.
 Keep piforge.exe in the same folder. It is the background Rust engine.
@@ -20,7 +20,9 @@ If a selected device fails its checks, choose another device or Auto.
 
 The large count and graph estimate batch progress. Converted counts decimal
 positions formatted so far. Total saved counts checked digits across batches.
-The remaining time estimates the current batch and adjusts as it runs.
+Both timers show milliseconds below one minute. For example, 00:03.042
+means 3 seconds and 42 milliseconds. Time left estimates the current batch
+and adjusts as it runs.
 
 Click Next batch to add the same number of digits. Continue automatically
 repeats this until switched off, a limit is reached or an error occurs.

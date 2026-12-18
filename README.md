@@ -1,4 +1,4 @@
-# PiForge Desktop 3.1
+# PiForge Desktop 3.1.1
 
 Calculate π to a chosen number of decimal places with parallel CPU workers and optional CUDA or OpenCL acceleration. PiForge uses Chudnovsky binary splitting, exact integer arithmetic and an optional second calculation with Ramanujan's formula.
 
@@ -6,14 +6,14 @@ Calculate π to a chosen number of decimal places with parallel CPU workers and 
 
 ## Run on Windows
 
-1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-3.1-Windows-x64** under **Artifacts**.
+1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-3.1.1-Windows-x64** under **Artifacts**.
 2. Extract all files and open **PiForge Desktop.exe**. Keep **piforge.exe** beside it. The Windows app launches the Rust engine in the background.
 3. Choose **Digits per batch**. For example, enter `10M` to calculate ten million decimal places. Leave **Start after** at zero for a new expansion, enter a position like `1B`, or choose **Use file** for a decimal prefix. The latter checks the supplied digits in the first batch. A text file alone cannot skip series work.
 4. Under **Compute device**, choose **Auto**, a detected GPU or **CPU only**. Select **Extra verification** to check each batch using a second formula. Choose the parent folder under **Save location** and click **Start calculation**.
 
 ### Read progress
 
-The large number, progress bar and graph estimate work for the current batch. The graph uses elapsed time on the horizontal axis. PiForge uses measured series work, stage boundaries and the previous batch duration to estimate remaining time. During long operations that lack a work counter it interpolates within that stage. Slow disks, verification and changes of precision can affect the ETA. A continuous session has no scheduled end, so the ETA always refers to the current batch.
+The large number, progress bar and graph estimate work for the current batch. The graph uses elapsed time on the horizontal axis. **Batch elapsed** and **Time left (est.)** show milliseconds below one minute. For example, `00:03.042` means 3 seconds and 42 milliseconds. The elapsed timer measures the full batch, including writing and checking the file. The ETA is a forecast and can change as the calculation progresses. PiForge uses measured series work, stage boundaries and the previous batch duration to estimate remaining time. During long operations that lack a work counter it interpolates within that stage. Slow disks, verification and changes of precision can affect the ETA. A continuous session has no scheduled end, so the ETA always refers to the current batch.
 
 **Converted** counts fractional decimal positions formatted for the current batch. It can stay at zero until the final calculation stages. The parallel converter counts finished blocks even if they finish out of order. The single-step converter reports all positions together. **Total saved** counts only the files published in this session after verification. The initial preview is a static reference. Subsequent previews show up to 100 digits from the latest saved file. GPU runs report the active device and completed products along the bottom. CUDA also reports event time.
 

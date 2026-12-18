@@ -39,6 +39,26 @@ namespace PiForge
             d.Window.Height = 808;
             d.Root = Path.Combine(root, "PiForge");
             d.Refresh();
+            Check(d.T("Elapsed").Text == "00:00.000" && d.T("Eta").Text == "—", "Idle clocks");
+            Check(Desktop.Clock(.001) == "00:00.001" && Desktop.Clock(1.001) == "00:01.001"
+                && Desktop.Clock(12.345) == "00:12.345", "Preserve milliseconds including leading zeros");
+            Check(Desktop.Clock(59.9999999) == "00:59.999" && Desktop.Clock(60) == "01:00"
+                && Desktop.Clock(61.75) == "01:01" && Desktop.Clock(3600) == "1:00:00", "Minute and hour transitions");
+            d.Running = true;
+            d.Meter = new Meter(100, 100, false, .25, 100);
+            d.Render();
+            Check(d.T("Eta").Text == "Measuring…", "Unknown ETA before measurements");
+            d.Meter.Feed("@PF1\tseries\tbegin\t0\t100\t0\t0", 0);
+            Check(!d.Meter.Tick(.037) && d.Meter.Points.Count == 1, "Fast clock ticks avoid graph rebuilds");
+            d.Render();
+            Check(d.T("Elapsed").Text == "00:00.037" && d.Meter.Remaining > 0 && d.Meter.Remaining < 1
+                && d.T("Eta").Text == Desktop.Clock(d.Meter.Remaining), "Subsecond elapsed and ETA");
+            d.Meter.Finish(.1234);
+            d.Render();
+            Check(d.T("Elapsed").Text == "00:00.123" && d.T("Eta").Text == "00:00.000", "Finished subsecond time");
+            d.Meter = null;
+            d.Running = false;
+            d.Refresh();
             await d.Scan();
             Check(d.Device == DeviceChoice.Auto && d.Picker.Items.Contains(DeviceChoice.Cpu)
                 && !d.T("Backend").Text.Contains("failed"), "Real engine scan and CPU fallback");
@@ -95,8 +115,10 @@ namespace PiForge
             feed("root","end",0,0,8.4);
             feed("divide","begin",0,0,8.4);
             for (int i=1;i<=10;i++) m.Tick(8.4+i*.16);
+            m.Tick(10.123);
             Check(m.Remaining > 0 && m.Fraction < 1 && m.Fraction > .5 && m.Converted==0, "Estimated progress is separate from converted digits");
             d.Refresh();
+            Check(d.T("Elapsed").Text == "00:10.123" && d.T("Eta").Text == Desktop.Clock(m.Remaining), "Running dashboard clocks");
             Snapshot(d, Path.Combine(previews,"running.png"));
             d.Window.Width=960; d.Window.Height=655;
             Snapshot(d, Path.Combine(previews,"compact.png"));
@@ -119,6 +141,8 @@ namespace PiForge
             await d.Calculate();
             watch.Stop();
             Check(d.Data.Batches == 2 && d.Data.Saved == 62 && d.Meter.Fraction == 1, "Continuous run stops at batch boundary");
+            Check(d.T("Elapsed").Text == Desktop.Clock(d.Meter.Elapsed) && d.T("Eta").Text == "00:00.000",
+                "Completed batch preserves measured duration");
             string folder = d.Data.Folder;
             Check(File.ReadAllText(d.Data.FileAt(0)) == known.Substring(0,33)+"\n", "First verified file includes 3.");
             Check(File.ReadAllText(d.Data.Last) == known.Substring(33,31)+"\n", "Next segment starts at place 32 with a zero");
