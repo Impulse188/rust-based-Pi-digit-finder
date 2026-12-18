@@ -1,0 +1,492 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Shell;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+[assembly: InternalsVisibleTo("Desktop.Tests")]
+namespace PiForge
+{
+    internal static class Program
+    {
+        [STAThread]
+        public static int Main()
+        {
+            try {
+                var app = new Application();
+                var desktop = new Desktop();
+                return app.Run(desktop.Window);
+            } catch (Exception e) {
+                MessageBox.Show(e.GetBaseException().Message, "PiForge", MessageBoxButton.OK, MessageBoxImage.Error);
+                return 1;
+            }
+        }
+    }
+
+    internal sealed class Desktop
+    {
+        internal readonly Window Window;
+        internal Session Data;
+        internal Meter Meter;
+        internal int Device;
+        internal string Root, Prefix;
+        internal bool Running, Loading;
+        readonly Stopwatch clock = new Stopwatch();
+        readonly DispatcherTimer timer = new DispatcherTimer();
+        CancellationTokenSource cancel;
+        bool closing, asking;
+        double previous;
+        long previousEnd;
+        long target = 10000000;
+        string currentStage = "Ready to calculate";
+        readonly string known;
+        static readonly CultureInfo En = CultureInfo.InvariantCulture;
+        static readonly Brush Mint = ColorOf("#59E4C1"), Muted = ColorOf("#A1AEC4"),
+            Pink = ColorOf("#FF9E9E"), Dark = ColorOf("#10201F"), Coral = ColorOf("#472730");
+        static Brush ColorOf(string hex)
+        {
+            var brush = (SolidColorBrush)new BrushConverter().ConvertFromString(hex);
+            brush.Freeze();
+            return brush;
+        }
+        internal T U<T>(string name) where T : FrameworkElement { return (T)Window.FindName(name); }
+        internal Button B(string n) { return U<Button>(n); }
+        internal CheckBox C(string n) { return U<CheckBox>(n); }
+        internal TextBox Box(string n) { return U<TextBox>(n); }
+        internal TextBlock T(string n) { return U<TextBlock>(n); }
+        static string N(long n) { return n.ToString("N0", En); }
+
+        internal Desktop()
+        {
+            var asm = typeof(Desktop).Assembly;
+            using (var stream = asm.GetManifestResourceStream("PiForge.UI")) Window = (Window)XamlReader.Load(stream);
+            using (var r = new StreamReader(asm.GetManifestResourceStream("PiForge.Reference")))
+                known = r.ReadToEnd().Trim().Substring(2, 100);
+            WindowChrome.SetWindowChrome(Window, new WindowChrome {
+                CaptionHeight = 57, GlassFrameThickness = new Thickness(0),
+                ResizeBorderThickness = new Thickness(6), CornerRadius = new CornerRadius(0),
+                UseAeroCaptionButtons = false
+            });
+            Window.Width = Math.Max(Window.MinWidth, Math.Min(1136, SystemParameters.WorkArea.Width - 12));
+            Window.Height = Math.Max(Window.MinHeight, Math.Min(808, SystemParameters.WorkArea.Height - 12));
+            Window.StateChanged += delegate {
+                bool max = Window.WindowState == WindowState.Maximized;
+                B("Maximize").Content = max ? "\uE923" : "\uE922";
+                U<Border>("Frame").Padding = new Thickness(max ? 7 : 0);
+            };
+            B("CloseApp").Click += delegate { Window.Close(); };
+            B("Minimize").Click += delegate { Window.WindowState = WindowState.Minimized; };
+            B("Maximize").Click += delegate {
+                Window.WindowState = Window.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+            };
+            Window.Closing += Closing;
+            Window.Closed += delegate { timer.Stop(); if (Data != null) Data.Dispose(); };
+            Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PiForge");
+            B("Browse").Click += delegate {
+                using (var dlg = new System.Windows.Forms.FolderBrowserDialog()) {
+                    dlg.Description = "Select a parent folder for new PiForge sessions";
+                    dlg.SelectedPath = Root;
+                    if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK) { Root = dlg.SelectedPath; Refresh(); }
+                }
+            };
+            B("OpenFolder").Click += delegate {
+                try {
+                    string dir = Data == null ? Root : Data.Folder;
+                    Directory.CreateDirectory(dir);
+                    Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = false });
+                } catch (Exception e) { Error(e); }
+            };
+            B("OpenSession").Click += async delegate {
+                var picker = new OpenFileDialog { Title = "Open a saved session", Filter = "PiForge session|session.piforge" };
+                if (Directory.Exists(Root)) picker.InitialDirectory = Root;
+                if (picker.ShowDialog(Window) == true) await Load(picker.FileName);
+            };
+            B("UsePrefix").Click += delegate {
+                try {
+                    if (Prefix != null) { SetPrefix(null); return; }
+                    var dlg = new OpenFileDialog { Title = "Choose a file beginning with 3.", Filter = "Digit file|*.txt|All files|*.*" };
+                    if (dlg.ShowDialog(Window) == true) SetPrefix(dlg.FileName);
+                } catch (Exception e) { Error(e); }
+            };
+            B("New").Click += delegate { Reset(); };
+            B("Run").Click += async delegate {
+                if (Running) AskStop(false);
+                else if (Loading) cancel.Cancel();
+                else await Calculate();
+            };
+            foreach (Button btn in U<Panel>("Presets").Children) {
+                Button preset = btn;
+                btn.Click += delegate { Box("Amount").Text = (string)preset.Content; };
+            }
+            Box("Amount").TextChanged += delegate { Refresh(); };
+            Box("Offset").TextChanged += delegate { Refresh(); };
+            C("Verify").Click += delegate { Refresh(); };
+            C("Continuous").Checked += delegate { Hint(); };
+            C("Continuous").Unchecked += delegate { Hint(); };
+            B("Auto").Click += delegate { PickDevice(0); };
+            B("Cuda").Click += delegate { PickDevice(1); };
+            B("Cpu").Click += delegate { PickDevice(2); };
+            U<Canvas>("Plot").SizeChanged += delegate { Draw(); };
+            U<Border>("TrackBar").SizeChanged += delegate { Render(); };
+            timer.Interval = TimeSpan.FromMilliseconds(150);
+            timer.Tick += delegate {
+                if (Meter != null && clock.IsRunning) {
+                    Meter.Tick(clock.Elapsed.TotalSeconds);
+                    Render();
+                }
+            };
+            Reset();
+        }
+
+        void Hint()
+        {
+            T("ContinueHint").Text = C("Continuous").IsChecked == true ?
+                "Repeat until you switch this off" : "Stop after this batch";
+        }
+
+        internal void SetPrefix(string path)
+        {
+            long count = path == null ? 0 : Session.PrefixCount(path);
+            Prefix = path;
+            Box("Offset").IsReadOnly = path != null;
+            Box("Offset").Text = count.ToString(En);
+            Box("Offset").ToolTip = path ?? "Skip this many digits after the decimal point";
+            B("UsePrefix").Content = path == null ? "Use file" : "Remove file";
+            Refresh();
+        }
+
+        void Reset()
+        {
+            if (Data != null) Data.Dispose();
+            Data = null;
+            Meter = null;
+            currentStage = "Ready to calculate";
+            previous = previousEnd = 0;
+            SetPrefix(null);
+            C("Continuous").IsChecked = false;
+            Hint();
+            Preview(known, false);
+            PickDevice(Device);
+            Refresh();
+        }
+
+        void PickDevice(int n)
+        {
+            if (Device != n) { previous = previousEnd = 0; }
+            Device = n;
+            int i = 0;
+            foreach (Button btn in U<Panel>("Devices").Children) {
+                bool on = i++ == Device;
+                btn.Background = on ? ColorOf("#25403F") : Brushes.Transparent;
+                btn.Foreground = on ? Mint : Muted;
+            }
+            if (!Running) T("Backend").Text = n == 0 ? "Auto  ·  CPU and NVIDIA calibration" :
+                n == 1 ? "NVIDIA RTX 5080  ·  CUDA required" : "CPU  ·  Parallel workers";
+        }
+
+        static string Bytes(long size)
+        {
+            string[] units = { "B", "KB", "MB", "GB", "TB", "PB" };
+            int j = 0;
+            double scaled = size;
+            while (scaled >= 1000 && j < units.Length - 1) { scaled /= 1000; ++j; }
+            return scaled.ToString("0.##", En) + " " + units[j];
+        }
+
+        internal void Refresh()
+        {
+            bool busy = Running || Loading, unlocked = !busy && Data == null;
+            U<StackPanel>("FixedOptions").IsEnabled = unlocked;
+            U<StackPanel>("DeviceOptions").IsEnabled = !busy;
+            B("Browse").IsEnabled = C("Verify").IsEnabled = unlocked;
+            B("New").IsEnabled = B("OpenSession").IsEnabled = !busy;
+            C("Continuous").IsEnabled = !Loading;
+            string save = Data == null ? Root : Data.Folder;
+            T("SaveName").Text = new DirectoryInfo(save).Name;
+            B("Browse").ToolTip = B("OpenFolder").ToolTip = save;
+            bool valid = false;
+            try {
+                long size = Data == null ? Session.Parse(Box("Amount").Text, false) : Data.Size;
+                long start = Data == null ? Session.Parse(Box("Offset").Text, true) : Data.Next;
+                if (start > Session.Max - size) throw new FormatException("End position exceeds 10 trillion.");
+                target = size;
+                T("Space").Text = "Est. workspace  ·  " + Bytes((start + size) * (C("Verify").IsChecked == true ? 60L : 36L));
+                T("Space").Foreground = Muted;
+                valid = true;
+            } catch (FormatException e) {
+                T("Space").Text = e.Message;
+                T("Space").Foreground = Pink;
+                if (Data == null) target = 0;
+            }
+            foreach (Button btn in U<Panel>("Presets").Children) {
+                bool active = valid && target == Session.Parse((string)btn.Content, false);
+                btn.Background = active ? ColorOf("#25403F") : ColorOf("#202A39");
+                btn.Foreground = active ? Mint : Muted;
+            }
+            B("Run").IsEnabled = valid || busy;
+            B("Run").Background = busy ? Coral : Mint;
+            B("Run").Foreground = busy ? Pink : Dark;
+            T("RunIcon").Text = busy ? "\uE71A" : "\uE768";
+            T("RunLabel").Text = Loading ? "Cancel opening" : Running ? "Stop now" :
+                Data == null ? "Start calculation" : Data.Batches == 0 ? "Resume calculation" : "Next batch";
+            Render();
+        }
+
+        void Preview(string digits, bool saved)
+        {
+            T("PreviewTitle").Text = saved ? "Latest saved digits" : "First digits of π";
+            T("Range").Text = saved ? N(Data.Next - digits.Length + 1) + " – " + N(Data.Next) : "Reference";
+            var text = new StringBuilder();
+            if (!saved) text.Append("3. ");
+            for (int i = 0; i < digits.Length; i++) {
+                if (i > 0 && i % 50 == 0) text.Append(saved ? "\n" : "\n   ");
+                else if (i > 0 && i % 10 == 0) text.Append(' ');
+                text.Append(digits[i]);
+            }
+            T("Digits").Text = text.ToString();
+        }
+
+        internal Action<Exception> ErrorHandler { get; set; }
+        void Error(Exception e)
+        {
+            if (ErrorHandler != null) { ErrorHandler(e); return; }
+            MessageBox.Show(Window, e.GetBaseException().Message, "PiForge", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        void Closing(object sender, CancelEventArgs e)
+        {
+            if (!Running && !Loading) return;
+            e.Cancel = true;
+            if (Loading) { closing = true; cancel.Cancel(); }
+            else AskStop(true);
+        }
+
+        void AskStop(bool close)
+        {
+            if (asking || cancel == null) return;
+            asking = true;
+            var source = cancel;
+            var answer = MessageBox.Show(Window, "Stop this calculation now? Saved batches and completed checkpoints will remain available.",
+                "Stop PiForge", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+            asking = false;
+            if (answer != MessageBoxResult.Yes) return;
+            if (source != cancel) { if (close) Window.Close(); return; }
+            closing = close;
+            C("Continuous").IsChecked = false;
+            source.Cancel();
+        }
+
+        internal async Task Load(string path)
+        {
+            if (Data != null && String.Equals(Path.GetDirectoryName(path), Data.Folder, StringComparison.OrdinalIgnoreCase)) return;
+            Loading = true;
+            cancel = new CancellationTokenSource();
+            currentStage = "Checking saved batches";
+            Meter = null;
+            Refresh();
+            try {
+                var opened = await Task.Run(() => Session.Open(path, cancel.Token));
+                if (Data != null) Data.Dispose();
+                Data = opened;
+                SetPrefix(null);
+                C("Continuous").IsChecked = false;
+                C("Verify").IsChecked = Data.Verify;
+                Box("Amount").Text = Data.Size.ToString(En);
+                Box("Offset").Text = Data.Next.ToString(En);
+                previous = previousEnd = 0;
+                if (Data.Last != null) Preview(Data.Preview(), true); else Preview(known, false);
+                currentStage = "Session ready  ·  Next digit " + N(Data.Next + 1);
+            } catch (OperationCanceledException) { currentStage = "Opening cancelled"; }
+            catch (Exception ex) { currentStage = "Could not open session"; Error(ex); }
+            finally { Loading = false; FinishAction(); }
+        }
+
+        void FinishAction()
+        {
+            cancel.Dispose();
+            cancel = null;
+            Refresh();
+            if (closing) Window.Close();
+        }
+
+        internal async Task Calculate()
+        {
+            if (Running || Loading) return;
+            cancel = new CancellationTokenSource();
+            var token = cancel.Token;
+            Running = true;
+            try {
+                if (Data == null) {
+                    long size = Session.Parse(Box("Amount").Text, false), start = Session.Parse(Box("Offset").Text, true);
+                    Data = Session.Create(Root, size, start, C("Verify").IsChecked == true);
+                }
+                do {
+                    token.ThrowIfCancellationRequested();
+                    if (Data.Next > Session.Max - Data.Size) {
+                        C("Continuous").IsChecked = false;
+                        break;
+                    }
+                    var drive = new DriveInfo(Path.GetPathRoot(Data.Folder));
+                    if (drive.AvailableFreeSpace < Data.Bytes)
+                        throw new IOException("Insufficient free space for the next file. Saved batches are intact.");
+                    var meter = new Meter(Data.Size, Data.Next, Data.Verify, previous, previousEnd);
+                    Meter = meter;
+                    Box("Offset").Text = Data.Next.ToString(En);
+                    clock.Restart();
+                    timer.Start();
+                    Refresh();
+                    Action<string> feed = line => {
+                        double seconds = clock.Elapsed.TotalSeconds;
+                        Window.Dispatcher.BeginInvoke(new Action(() => {
+                            if (Meter == meter && clock.IsRunning) meter.Feed(line, seconds);
+                        }));
+                    };
+                    await Task.Run(() => Data.Run(Device, Prefix, feed, token));
+                    clock.Stop();
+                    timer.Stop();
+                    previous = clock.Elapsed.TotalSeconds;
+                    previousEnd = Data.Next;
+                    meter.Finish(previous);
+                    Box("Offset").Text = Data.Next.ToString(En);
+                    Preview(Data.Preview(), true);
+                    Render();
+                    if (C("Continuous").IsChecked != true || token.IsCancellationRequested) break;
+                    // Yield to input and repaint even when batches finish instantly.
+                    await Task.Delay(400);
+                    while (asking) await Task.Delay(100);
+                } while (C("Continuous").IsChecked == true && !token.IsCancellationRequested);
+            } catch (OperationCanceledException) {
+                currentStage = "Stopped  ·  Saved batches retained";
+                if (Meter != null) { Meter.Stage = currentStage; Meter.Remaining = -1; }
+            } catch (Exception ex) {
+                clock.Stop();
+                timer.Stop();
+                currentStage = "Calculation stopped";
+                if (Meter != null) { Meter.Stage = currentStage; Meter.Remaining = -1; }
+                C("Continuous").IsChecked = false;
+                Error(ex);
+            } finally {
+                Running = false;
+                clock.Stop();
+                timer.Stop();
+                FinishAction();
+            }
+        }
+
+        static string Clock(double seconds)
+        {
+            if (seconds < 0) return "—";
+            if (seconds > 86400 * 999) return "> 999 days";
+            var time = TimeSpan.FromSeconds(Math.Floor(seconds));
+            if (time.TotalDays >= 1) return time.Days + "d " + time.Hours + "h " + time.Minutes + "m";
+            return time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss" : @"mm\:ss", En);
+        }
+
+        internal void Render()
+        {
+            var m = Meter;
+            bool complete = m != null && m.Fraction == 1;
+            double fraction = m == null ? 0 : m.Fraction;
+            long saved = Data == null ? 0 : Data.Saved;
+            long batch = Data == null ? 1 : Data.Batches + (complete ? 0 : 1);
+            T("Batch").Text = "Batch " + N(batch);
+            T("Stage").Text = m == null ? currentStage : m.Stage;
+            U<System.Windows.Shapes.Ellipse>("Dot").Fill = Running || complete ? Mint : Muted;
+            T("Count").Text = (fraction > 0 && !complete ? "≈ " : "") + N((long)(fraction * target));
+            T("Goal").Text = " / " + N(target) + (fraction > 0 && !complete ? " digits (est.)" : " digits");
+            T("Count").ToolTip = "Estimated work expressed as digits. Only Total saved counts checked output.";
+            T("Percent").Text = (100 * fraction).ToString("0.#", En) + "%";
+            U<Border>("FillBar").Width = U<Border>("TrackBar").ActualWidth * fraction;
+            T("Elapsed").Text = Clock(m == null ? 0 : m.Elapsed);
+            T("Eta").Text = m == null ? "—" : m.Remaining < 0 && Running ? "Measuring…" : Clock(Math.Ceiling(m.Remaining));
+            T("Converted").Text = N(m == null ? 0 : m.Converted);
+            T("Saved").Text = N(saved);
+            T("Saved").ToolTip = N(saved) + " decimal places saved in this session";
+            if (m != null) T("Backend").Text = m.Backend;
+            T("GPU").Text = m != null && m.Products > 0 ?
+                N(m.Products) + " GPU products" + (m.Milliseconds > 0 ? "   ·   " + m.Milliseconds.ToString("N1", En) + " ms CUDA" : "") :
+                "Checkpoints on   ·   " + Environment.ProcessorCount + " logical processors";
+            Draw();
+        }
+
+        static string Short(double x)
+        {
+            double div = 1;
+            string label = "";
+            if (x >= 1e12) { div = 1e12; label = "T"; }
+            else if (x >= 1e9) { div = 1e9; label = "B"; }
+            else if (x >= 1e6) { div = 1e6; label = "M"; }
+            else if (x >= 1e3) { div = 1e3; label = "K"; }
+            return (x / div).ToString("0.##", En) + label;
+        }
+
+        static void Label(Canvas canvas, string text, double x, double y, double alignment)
+        {
+            var block = new TextBlock { Text = text, FontSize = 11.5, Foreground = Muted };
+            block.Measure(new Size(Double.PositiveInfinity, Double.PositiveInfinity));
+            Canvas.SetLeft(block, Math.Max(0, Math.Min(x - block.DesiredSize.Width * alignment, canvas.ActualWidth - block.DesiredSize.Width)));
+            Canvas.SetTop(block, y);
+            canvas.Children.Add(block);
+        }
+
+        void Draw()
+        {
+            var plot = U<Canvas>("Plot");
+            double x = 51, top = 10, w = plot.ActualWidth - x - 11, h = plot.ActualHeight - top - 28;
+            plot.Children.Clear();
+            if (w < 100 || h < 10) return;
+            bool empty = Meter == null || Meter.Points.Count < 2;
+            T("Placeholder").Visibility = empty && h > 50 ? Visibility.Visible : Visibility.Collapsed;
+            var edge = ColorOf("#2B3749");
+            int rows = h >= 120 ? 4 : h >= 50 ? 2 : 1;
+            for (int i = 0; i <= rows; i++) {
+                double y = top + h * i / rows;
+                var line = new System.Windows.Shapes.Line { X1 = x, X2 = x + w, Y1 = y, Y2 = y, Stroke = edge, StrokeThickness = 1 };
+                if (i != rows) line.StrokeDashArray = new DoubleCollection { 4, 4 };
+                plot.Children.Add(line);
+                Label(plot, Short(target * (1.0 - (double)i / rows)), x - 10, y - 8, 1);
+            }
+            double span = empty ? 1 : Math.Max(0.001, Meter.Elapsed);
+            for (int i = 0; i <= 4; i++) {
+                double left = x + w * i / 4;
+                double t = span * i / 4;
+                if (!empty || i == 0) Label(plot, span < 10 ? t.ToString("0.##", En) + "s" : Clock(t), left, top + h + 7, i == 4 ? 1 : .5);
+            }
+            if (empty) return;
+            var curve = new System.Windows.Shapes.Polyline {
+                Stroke = Mint, StrokeThickness = 2.6, StrokeLineJoin = PenLineJoin.Round
+            };
+            var under = new System.Windows.Shapes.Polygon {
+                Fill = new LinearGradientBrush(Color.FromArgb(85, 65, 218, 174), Color.FromArgb(3, 65, 218, 174), 90)
+            };
+            under.Points.Add(new Point(x, top + h));
+            Point tip = new Point(x, top + h);
+            foreach (var p in Meter.Points) {
+                tip = new Point(x + w * Math.Min(1, p.X / span), top + h * (1 - p.Y));
+                curve.Points.Add(tip);
+                under.Points.Add(tip);
+            }
+            under.Points.Add(new Point(tip.X, top + h));
+            plot.Children.Add(under);
+            plot.Children.Add(curve);
+            var endpoint = new System.Windows.Shapes.Ellipse {
+                Width = 10, Height = 10, Fill = Mint, Stroke = ColorOf("#113D39"), StrokeThickness = 2
+            };
+            Canvas.SetLeft(endpoint, tip.X - 5);
+            Canvas.SetTop(endpoint, tip.Y - 5);
+            plot.Children.Add(endpoint);
+        }
+    }
+}

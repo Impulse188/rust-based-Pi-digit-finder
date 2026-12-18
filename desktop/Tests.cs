@@ -1,0 +1,141 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace PiForge
+{
+    internal static class Tests
+    {
+        static void Check(bool ok, string label)
+        {
+            if (!ok) throw new Exception(label);
+            Console.WriteLine("PASS  " + label);
+        }
+        static void Snapshot(Desktop d, string path)
+        {
+            d.Window.UpdateLayout();
+            var frame = new RenderTargetBitmap((int)d.Window.ActualWidth, (int)d.Window.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+            frame.Render(d.Window);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(frame));
+            using (var f = File.Create(path)) encoder.Save(f);
+        }
+
+        static async Task Exercise(Desktop d, string root, string known, string previews)
+        {
+            Directory.CreateDirectory(previews);
+            d.Window.Width = 1136;
+            d.Window.Height = 808;
+            d.Root = root;
+            d.Refresh();
+            Snapshot(d, Path.Combine(previews,"ready.png"));
+            Check(Session.Parse("3.14T", false) == 3140000000000, "Exact large offset");
+            Check(Session.Parse("1B", false) == 1000000000, "Billion shortcut");
+            d.Box("Amount").Text = "1.1";
+            Check(!d.B("Run").IsEnabled, "Invalid sizes cannot start");
+            d.Box("Amount").Text = "10M";
+            d.C("Continuous").IsChecked = true;
+            d.Running = true;
+            d.Meter = new Meter(10000000,0,false,0,0);
+            var m = d.Meter;
+            m.Feed("CUDA / NVIDIA GeForce RTX 5080 Laptop GPU  |  test", 0);
+            Action<string,string,long,long,double> feed = (code,state,count,total,sec) =>
+                m.Feed("@PF1\t" + code + "\t" + state + "\t" + count + "\t" + total + "\t119\t346000000", sec);
+            feed("series","begin",0,100,0);
+            for (int i=1;i<=30;i++) {
+                feed("series","tick",i*3,100,i*.16);
+                m.Tick(i*.16);
+            }
+            feed("series","end",100,100,5);
+            feed("root","begin",0,0,5);
+            for (int i=1;i<=20;i++) m.Tick(5+i*.16);
+            feed("root","end",0,0,8.4);
+            feed("divide","begin",0,0,8.4);
+            for (int i=1;i<=10;i++) m.Tick(8.4+i*.16);
+            Check(m.Remaining > 0 && m.Fraction < 1 && m.Fraction > .5 && m.Converted==0, "Estimated progress is separate from converted digits");
+            d.Refresh();
+            Snapshot(d, Path.Combine(previews,"running.png"));
+            d.Window.Width=960; d.Window.Height=655;
+            Snapshot(d, Path.Combine(previews,"compact.png"));
+            d.Window.Width=1136; d.Window.Height=808;
+            d.Running = false;
+            d.Meter = null;
+            d.Box("Amount").Text = "31";
+            d.Box("Offset").Text = "0";
+            d.Device = 2;
+            d.C("Verify").IsChecked = true;
+            var watch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+            watch.Tick += delegate {
+                if (d.Data != null && d.Data.Batches >= 2) d.C("Continuous").IsChecked = false;
+            };
+            watch.Start();
+            await d.Calculate();
+            watch.Stop();
+            Check(d.Data.Batches == 2 && d.Data.Saved == 62 && d.Meter.Fraction == 1, "Continuous run stops at batch boundary");
+            string folder = d.Data.Folder;
+            Check(File.ReadAllText(d.Data.FileAt(0)) == known.Substring(0,33)+"\n", "First verified file includes 3.");
+            Check(File.ReadAllText(d.Data.Last) == known.Substring(33,31)+"\n", "Next segment starts at place 32 with a zero");
+            Check(File.Exists(Path.Combine(folder,".piforge-v2","Chudnovsky.pfc")), "Reusable checkpoint exists");
+            Snapshot(d, Path.Combine(previews,"finished.png"));
+            d.Data.Dispose();
+            d.Data = null;
+            await d.Load(Path.Combine(folder,Session.Manifest));
+            Check(d.Data.Next == 62 && !d.C("Continuous").IsChecked.Value, "Reopen session without auto-start");
+            await d.Calculate();
+            Check(File.ReadAllText(d.Data.Last) == known.Substring(64,31)+"\n", "Next batch after restart");
+            string first = d.Data.FileAt(0);
+            string last = d.Data.Last;
+            d.Data.Dispose();
+            d.Data = null;
+            byte[] damaged = File.ReadAllBytes(last);
+            damaged[0] = (byte)'x';
+            File.WriteAllBytes(last, damaged);
+            bool caught = false;
+            try { using (Session.Open(Path.Combine(folder,Session.Manifest), CancellationToken.None)) {} }
+            catch (InvalidDataException) { caught = true; }
+            Check(caught, "Changed output blocks resume");
+            using (var other = Session.Create(root,100,31,true)) {
+                bool signal = false;
+                other.Run(2, first, line => {
+                    if (line.StartsWith("@PF1\tdecimal\tend\t100\t100\t")) signal = true;
+                }, CancellationToken.None);
+                Check(signal && File.ReadAllText(other.Last) == known.Substring(33,100)+"\n", "Prefix input and measured decimal count");
+                bool aborted = false;
+                try { other.Run(2, null, line => {}, new CancellationToken(true)); }
+                catch (OperationCanceledException) { aborted = true; }
+                Check(aborted && other.Batches == 1, "Cancelled run leaves saved total unchanged");
+                File.WriteAllText(other.FileAt(other.Next), "existing");
+                try { other.Run(2, null, line => {}, CancellationToken.None); } catch (IOException) {}
+                Check(other.Batches == 1 && File.ReadAllText(other.FileAt(other.Next))=="existing", "No overwrite or false progress");
+            }
+        }
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            string temp = Path.Combine(Path.GetTempPath(), "PiForge UI " + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            try {
+                var app = new Application();
+                var d = new Desktop();
+                d.ErrorHandler = error => { throw new Exception("Unexpected app error", error); };
+                d.Window.ContentRendered += async delegate {
+                    try {
+                        await Exercise(d, temp, File.ReadAllText(args[0]), args[1]);
+                        app.Shutdown(0);
+                    } catch (Exception ex) {
+                        Console.Error.WriteLine(ex);
+                        app.Shutdown(1);
+                    }
+                };
+                return app.Run(d.Window);
+            } catch (Exception e) { Console.Error.WriteLine(e); return 1; }
+            finally { try { Directory.Delete(temp,true); } catch (IOException) {} }
+        }
+    }
+}

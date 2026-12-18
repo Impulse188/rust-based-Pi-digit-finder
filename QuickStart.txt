@@ -1,40 +1,30 @@
-PiForge 2.1  |  Windows x64
+PiForge Desktop 3.0  |  Windows x64
 
-Extract all files into a writable folder and open Start PiForge.cmd.
-Try 1m for one million places. Press Enter to accept defaults. Choose device
-1 to require native CUDA on the RTX 5080. Choose Y for the additional,
-slower CPU-only Ramanujan check.
+Extract the entire ZIP, then open PiForge Desktop.exe.
+Keep piforge.exe in the same folder. It is the background Rust engine.
+No terminal or separate CUDA Toolkit is needed for the desktop app.
 
-Enter uses Auto and can select CUDA. Option 1 queues eligible products on
-the RTX 5080 even when another worker is using it. This can be slower.
-For a timed comparison run Benchmark NVIDIA.cmd. The GPU count and CUDA
-event times cover real products and exclude calibration. Some stages are
-CPU-only. An Intel graphics spike alone cannot identify the compute device.
+1. Enter a batch size (for example 10M). Leave Start after at 0 to start
+   from the beginning, or choose Use file for an existing 3. prefix.
+2. Choose Auto, RTX 5080 for native CUDA, or CPU. Extra verification
+   repeats the calculation using a second formula.
+3. Choose a save location and click Start calculation.
 
-Double-click Benchmark NVIDIA.cmd to test your RTX 5080, or use PowerShell
+The large count and graph estimate batch progress. Converted counts decimal
+positions formatted so far. Total saved counts checked digits across batches.
+The remaining time estimates the current batch and adjusts as it runs.
 
-  .\piforge.exe 1m --benchmark --cuda --gpu-name 5080
-  .\piforge.exe 1m --cuda --gpu-name 5080 --verify --work-dir work
-  .\piforge.exe 100 --prefix pi-1000000.txt --resume work --verify
-  .\piforge.exe 100 --start 1B --work-dir big --plan
-  .\piforge.exe --help
+Click Next batch to add the same number of digits. Continue automatically
+repeats this until switched off, a limit is reached or an error occurs.
+Switch it off to finish the active batch. Stop now interrupts the calculation.
+Completed checkpoints survive interruption. Next batch or Resume calculation
+reuses them. A session keeps its batch size and verification mode.
 
-The first command times CPU and CUDA-assisted computation and checks that
-the two answers match. A missing device causes an error. The driver loads
-embedded CUDA code. A separate CUDA Toolkit is unnecessary.
+Open folder shows the numbered text files. Each name gives the inclusive
+decimal positions it contains. Only the first batch starting at zero includes
+3.  A later batch contains only the new digits and a final line break.
+To continue later, use Open session and select session.piforge. Keep the
+whole session folder together. Use New session to change the starting point.
 
-The second command writes pi-1000000.txt and retains a checkpoint. The
-third reads that file, reuses the checkpoint and writes only the next 100
-digits to a new file. Existing files are never overwritten. A decimal prefix
-can supply the known quotient. Only checkpoint data skips series terms.
-
---start N skips N fractional digits. The next digit is at position N+1.
-The number before --start is how many NEW digits you want. Range output
-contains just those digits and LF. A supplied prefix must contain 3. and
-unbroken decimal digits, optionally ending in LF or CRLF.
-
-Use --plan first for large targets. A short range at 3.14T still needs
-trillion-place arithmetic and enormous SSD space. The 10T input ceiling
-is not a measured capacity. Run only one calculation per workspace.
-Repeat the command with the same --work-dir to resume completed series
-tiles. Interrupted final operations restart from the saved series.
+Each successive batch uses more precision. Leave room for checkpoints
+and scratch files. Large offsets still require work up to the end position.

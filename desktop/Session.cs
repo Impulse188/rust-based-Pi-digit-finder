@@ -1,0 +1,210 @@
+using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+
+namespace PiForge
+{
+    // One immutable manifest, one engine workspace and one numbered file per
+    // successful batch. Only a complete file with a matching receipt counts.
+    internal sealed class Session : IDisposable
+    {
+        internal const long Max = 10000000000000L;
+        internal const string Manifest = "session.piforge";
+        internal readonly string Folder;
+        internal readonly long Size, Start;
+        internal readonly bool Verify;
+        internal long Batches { get; private set; }
+        internal long Saved { get { return Size * Batches; } }
+        internal long Next { get { return Start + Saved; } }
+        internal string Last { get { return Batches == 0 ? null : FileAt(Next - Size); } }
+        readonly FileStream lease;
+
+        internal static long Parse(string input, bool allowZero)
+        {
+            var match = Regex.Match(input.Trim(), @"^([0-9]+(?:_[0-9]+)*)(?:\.([0-9]+))?([kKmMbBtT]?)$");
+            if (!match.Success) throw new FormatException("Use a whole number of digits, such as 100000, 10M, 1B or 3.14T.");
+            string suffix = match.Groups[3].Value.ToUpperInvariant();
+            int zeros = suffix.Length == 0 ? 0 : 3 * ("KMBT".IndexOf(suffix, StringComparison.Ordinal) + 1);
+            string fraction = match.Groups[2].Value.TrimEnd('0');
+            if (fraction.Length > zeros) throw new FormatException("The count must be a whole number of digits.");
+            string digits = match.Groups[1].Value.Replace("_", "") + fraction.PadRight(zeros, '0');
+            long value;
+            if (!Int64.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out value)
+                || value > Max || (!allowZero && value == 0))
+                throw new FormatException("Enter a positive batch size. The last decimal place cannot exceed 10 trillion.");
+            return value;
+        }
+
+        internal static long PrefixCount(string path)
+        {
+            using (var f = File.OpenRead(path)) {
+                long len = f.Length;
+                if (len < 3 || f.ReadByte() != '3' || f.ReadByte() != '.')
+                    throw new InvalidDataException("Choose a π file starting with 3. and decimal digits.");
+                f.Position = len - 1;
+                if (f.ReadByte() == 10) {
+                    --len;
+                    f.Position = len - 1;
+                    if (f.ReadByte() == 13) --len;
+                }
+                if (len <= 2 || len - 2 > Max) throw new InvalidDataException("Unsupported prefix length.");
+                return len - 2;
+            }
+        }
+
+        static string Digest(byte[] bytes) { return BitConverter.ToString(bytes).Replace("-", ""); }
+        static string Hash(string path, CancellationToken token)
+        {
+            using (var sha = SHA256.Create())
+            using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan)) {
+                var buffer = new byte[1024 * 1024];
+                int n;
+                while ((n = f.Read(buffer, 0, buffer.Length)) != 0) {
+                    token.ThrowIfCancellationRequested();
+                    sha.TransformBlock(buffer, 0, n, null, 0);
+                }
+                sha.TransformFinalBlock(buffer, 0, 0);
+                return Digest(sha.Hash);
+            }
+        }
+
+        static string Header(long size, long start, bool verify)
+        {
+            string text = "PiForge 3\n" + size + "\n" + start + "\n" + (verify ? "1" : "0") + "\n";
+            using (var h = SHA256.Create()) return text + Digest(h.ComputeHash(Encoding.ASCII.GetBytes(text))) + "\n";
+        }
+
+        Session(string folder, long size, long start, bool verify)
+        {
+            if (size < 1 || start < 0 || start > Max - size) throw new InvalidDataException("The requested range exceeds 10 trillion digits.");
+            Size = size;
+            Start = start;
+            Verify = verify;
+            Folder = folder;
+            lease = File.Open(Path.Combine(folder, "session.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+
+        internal static Session Create(string root, long size, long start, bool verify)
+        {
+            string dir = Path.Combine(root, DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss") + " " + Guid.NewGuid().ToString("N").Substring(0, 6));
+            Directory.CreateDirectory(dir);
+            var s = new Session(dir, size, start, verify);
+            try {
+                using (var f = new FileStream(Path.Combine(dir, Manifest), FileMode.CreateNew))
+                using (var w = new StreamWriter(f, Encoding.ASCII)) w.Write(Header(size, start, verify));
+                Directory.CreateDirectory(Path.Combine(dir, "checks"));
+                return s;
+            } catch { s.Dispose(); throw; }
+        }
+
+        internal static Session Open(string path, CancellationToken token)
+        {
+            if (!String.Equals(Path.GetFileName(path), Manifest, StringComparison.OrdinalIgnoreCase) || new FileInfo(path).Length > 512)
+                throw new InvalidDataException("Select a session.piforge file.");
+            string raw = File.ReadAllText(path);
+            var parts = raw.Split('\n');
+            if (parts.Length != 6) throw new InvalidDataException("Invalid session file.");
+            long size = Parse(parts[1], false);
+            long start = Parse(parts[2], true);
+            bool verify = parts[3] == "1";
+            if (Header(size, start, verify) != raw) throw new InvalidDataException("The session file checksum failed.");
+            var s = new Session(Path.GetDirectoryName(path), size, start, verify);
+            try {
+                while (s.Next <= Max - s.Size && File.Exists(s.FileAt(s.Next))) {
+                    token.ThrowIfCancellationRequested();
+                    string file = s.FileAt(s.Next);
+                    string receipt = s.Receipt(s.Next);
+                    if (new FileInfo(file).Length != s.Bytes || !File.Exists(receipt)
+                        || new FileInfo(receipt).Length != 64 || Hash(file, token) != File.ReadAllText(receipt))
+                        throw new InvalidDataException("A saved batch failed the integrity check.\n" + file);
+                    s.Batches++;
+                }
+                long count = 0;
+                foreach (var file in Directory.EnumerateFiles(s.Folder, "pi-*.txt")) ++count;
+                if (count != s.Batches) throw new InvalidDataException("A batch is missing or the session folder contains unexpected pi-*.txt files.");
+                return s;
+            } catch { s.Dispose(); throw; }
+        }
+
+        internal long Bytes { get { return Size + (Next == 0 ? 3 : 1); } }
+        internal string FileAt(long after)
+        {
+            return Path.Combine(Folder, "pi-" + (after + 1).ToString("D14") + "-" + (after + Size).ToString("D14") + ".txt");
+        }
+
+        string Receipt(long after)
+        {
+            return Path.Combine(Folder, "checks", Path.GetFileName(FileAt(after)) + ".sha256");
+        }
+
+        internal string Preview()
+        {
+            if (Last == null) return "";
+            using (var f = File.OpenRead(Last)) {
+                byte[] b = new byte[(int)Math.Min(100, Size)];
+                f.Seek(-b.Length - 1, SeekOrigin.End);
+                using (var reader = new BinaryReader(f)) return Encoding.ASCII.GetString(reader.ReadBytes(b.Length));
+            }
+        }
+
+        internal static string Engine { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "piforge.exe"); } }
+        internal void Run(int device, string prefix, Action<string> report, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Next > Max - Size) throw new InvalidOperationException("This batch would exceed the 10 trillion digit limit.");
+            if (!File.Exists(Engine)) throw new FileNotFoundException("Extract the entire ZIP. Keep piforge.exe beside PiForge Desktop.exe.");
+            string final = FileAt(Next);
+            if (File.Exists(final)) throw new IOException("An output file already exists. No files were changed.");
+            string file = "working-" + Guid.NewGuid().ToString("N") + ".part";
+            string pending = Path.Combine(Folder, file);
+            string args = Size + " --start " + Next + " --work-dir . -o " + file;
+            if (device == 1) args += " --cuda --gpu-name 5080";
+            if (device == 2) args += " --cpu";
+            if (Verify) args += " --verify";
+            if (prefix != null && Batches == 0) args += " --prefix \"" + prefix + "\"";
+            var info = new ProcessStartInfo(Engine, args) {
+                WorkingDirectory = Folder, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8
+            };
+            info.EnvironmentVariables["PIFORGE_DESKTOP"] = "1";
+            bool published = false;
+            string last = "";
+            try {
+                using (var p = new Process { StartInfo = info }) {
+                    p.Start();
+                    using (token.Register(() => {
+                        try { if (!p.HasExited) p.Kill(); } catch (InvalidOperationException) {} catch (System.ComponentModel.Win32Exception) {}
+                    })) {
+                        string line;
+                        while ((line = p.StandardError.ReadLine()) != null) {
+                            last = line;
+                            if (line.StartsWith("@PF1\tpublished\tend\t" + Size + "\t" + Size + "\t", StringComparison.Ordinal)) published = true;
+                            report(line);
+                        }
+                        p.WaitForExit();
+                    }
+                    token.ThrowIfCancellationRequested();
+                    if (p.ExitCode != 0 || !published)
+                        throw new InvalidOperationException(last.StartsWith("PiForge error:") ? last :
+                            "The calculation did not finish. Make sure both programs came from the same ZIP.\n" + last);
+                }
+                if (new FileInfo(pending).Length != Bytes) throw new InvalidDataException("The checked output has an unexpected length.");
+                string digest = Hash(pending, token);
+                token.ThrowIfCancellationRequested();
+                // A crash before the final rename can leave a receipt but cannot
+                // advance the session. Recompute the missing batch on restart.
+                File.WriteAllText(Receipt(Next), digest, Encoding.ASCII);
+                File.Move(pending, final);
+                ++Batches;
+            } finally {
+                try { if (File.Exists(pending)) File.Delete(pending); } catch (IOException) {} catch (UnauthorizedAccessException) {}
+            }
+        }
+        public void Dispose() { lease.Dispose(); }
+    }
+}
