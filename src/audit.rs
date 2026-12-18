@@ -102,7 +102,12 @@ pub(crate) fn root(f: Formula, w: u64, s: &Natural, rem: &Natural) -> Result<R, 
 }
 
 pub(crate) fn division(
-    f: Formula, sum: SumCheck, s: R, divisor: &Natural, y: &Natural, rem: &Natural,
+    f: Formula,
+    sum: SumCheck,
+    s: R,
+    divisor: &Natural,
+    y: &Natural,
+    rem: &Natural,
 ) -> Result<R, String> {
     let (a, b) = match f {
         Formula::Chudnovsky => (426_880, 1),
@@ -143,7 +148,11 @@ mod tests {
                 Formula::Ramanujan => (1103, 200, 9801, 40),
             };
             let z = |v: u64| Natural::from(v);
-            let good = || Triple { p: z(1u64), q: z(1), t: z(a) };
+            let good = || Triple {
+                p: z(1u64),
+                q: z(1),
+                t: z(a),
+            };
             let sum = || series(f, 1, &good()).unwrap();
             for i in 0..3 {
                 let mut bad = good();

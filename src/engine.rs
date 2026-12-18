@@ -1,5 +1,9 @@
 //! Exact integer binary splitting and decimal certification. See MATH.md.
-use crate::{audit, gpu::{self, Accelerator}, progress::Progress};
+use crate::{
+    audit,
+    gpu::{self, Accelerator},
+    progress::Progress,
+};
 use malachite_base::num::arithmetic::traits::{DivMod, Pow, SqrtRem};
 use malachite_nz::natural::Natural;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -27,12 +31,24 @@ impl Formula {
         let j = u128::from(k);
         let (a, b, c, p): (u64, u64, u128, u128) = match self {
             Self::Chudnovsky => (
-                13_591_409, 545_140_134, 10_939_058_860_032_000u128,
-                if k == 0 { 1 } else { (6*j - 5) * (2*j - 1) * (6*j - 1) },
+                13_591_409,
+                545_140_134,
+                10_939_058_860_032_000u128,
+                if k == 0 {
+                    1
+                } else {
+                    (6 * j - 5) * (2 * j - 1) * (6 * j - 1)
+                },
             ),
             Self::Ramanujan => (
-                1103, 26_390, 3_073_907_232u128,
-                if k == 0 { 1 } else { (4*j - 3) * (2*j - 1) * (4*j - 1) },
+                1103,
+                26_390,
+                3_073_907_232u128,
+                if k == 0 {
+                    1
+                } else {
+                    (4 * j - 3) * (2 * j - 1) * (4 * j - 1)
+                },
             ),
         };
         // MAX_DIGITS bounds k below 144 million even on the final retry.
@@ -44,7 +60,11 @@ impl Formula {
             product(cube, c)
         };
         let t = product(p, u128::from(a + b * k));
-        Triple { p: Natural::from(p), q, t }
+        Triple {
+            p: Natural::from(p),
+            q,
+            t,
+        }
     }
 }
 
@@ -63,11 +83,27 @@ pub(crate) struct Triple {
     pub t: Natural,
 }
 
-fn merge(l: Triple, r: Triple, subtract: bool, parallel: bool, device: Option<&Accelerator>) -> Triple {
+fn merge(
+    l: Triple,
+    r: Triple,
+    subtract: bool,
+    parallel: bool,
+    device: Option<&Accelerator>,
+) -> Triple {
     let ((mut t, rhs), (p, q)) = if parallel {
         rayon::join(
-            || rayon::join(|| gpu::multiply(device, &l.t, &r.q), || gpu::multiply(device, &l.p, &r.t)),
-            || rayon::join(|| gpu::multiply(device, &l.p, &r.p), || gpu::multiply(device, &l.q, &r.q)),
+            || {
+                rayon::join(
+                    || gpu::multiply(device, &l.t, &r.q),
+                    || gpu::multiply(device, &l.p, &r.t),
+                )
+            },
+            || {
+                rayon::join(
+                    || gpu::multiply(device, &l.p, &r.p),
+                    || gpu::multiply(device, &l.q, &r.q),
+                )
+            },
         )
     } else {
         ((l.t * &r.q, &l.p * r.t), (l.p * r.p, l.q * r.q))
@@ -86,7 +122,13 @@ fn units(n: u64) -> u64 {
     n * (u64::from(cap.ilog2()) + 2) - cap
 }
 
-fn split(f: Formula, lo: u64, hi: u64, counter: &AtomicU64, device: Option<&Accelerator>) -> Triple {
+fn split(
+    f: Formula,
+    lo: u64,
+    hi: u64,
+    counter: &AtomicU64,
+    device: Option<&Accelerator>,
+) -> Triple {
     let len = hi - lo;
     if len == 1 {
         return f.leaf(lo);
@@ -98,7 +140,10 @@ fn split(f: Formula, lo: u64, hi: u64, counter: &AtomicU64, device: Option<&Acce
             || split(f, mid, hi, counter, device),
         )
     } else {
-        (split(f, lo, mid, counter, device), split(f, mid, hi, counter, device))
+        (
+            split(f, lo, mid, counter, device),
+            split(f, mid, hi, counter, device),
+        )
     };
     let subtract = f == Formula::Chudnovsky && (mid - lo) % 2 == 1;
     let result = merge(l, r, subtract, len >= 4 * PARALLEL, device);
@@ -126,7 +171,13 @@ fn scaled_root(f: Formula, w: u64) -> Result<(Natural, audit::Residues), String>
     Ok((s, check))
 }
 
-fn attempt(f: Formula, d: u64, guard: u64, ui: &Progress, device: Option<&Accelerator>) -> Result<Option<String>, String> {
+fn attempt(
+    f: Formula,
+    d: u64,
+    guard: u64,
+    ui: &Progress,
+    device: Option<&Accelerator>,
+) -> Result<Option<String>, String> {
     let w = d + guard;
     let n = f.terms(w);
     let label = format!("{f:?}  {n} terms");
@@ -147,7 +198,10 @@ fn attempt(f: Formula, d: u64, guard: u64, ui: &Progress, device: Option<&Accele
     drop(p);
     let (y, digest) = ui.stage("Scale, divide and check remainders", 0, |_| {
         let (num, den) = match f {
-            Formula::Chudnovsky => (gpu::multiply(device, &(root * Natural::from(426_880u32)), &q), t),
+            Formula::Chudnovsky => (
+                gpu::multiply(device, &(root * Natural::from(426_880u32)), &q),
+                t,
+            ),
             Formula::Ramanujan => (root * Natural::from(9801u32) * q, t * Natural::from(40u8)),
         };
         let (y, rem) = num.div_mod(&den);
@@ -187,7 +241,12 @@ pub fn calculate(f: Formula, d: u64, ui: &Progress) -> Result<String, String> {
     calculate_with(f, d, ui, None)
 }
 
-pub fn calculate_with(f: Formula, d: u64, ui: &Progress, device: Option<&Accelerator>) -> Result<String, String> {
+pub fn calculate_with(
+    f: Formula,
+    d: u64,
+    ui: &Progress,
+    device: Option<&Accelerator>,
+) -> Result<String, String> {
     if d > MAX_DIGITS {
         return Err(format!("maximum supported decimal count is {MAX_DIGITS}"));
     }
@@ -224,7 +283,10 @@ mod tests {
         for f in [Formula::Chudnovsky, Formula::Ramanujan] {
             for d in 0..=128 {
                 let len = if d == 0 { 1 } else { d as usize + 2 };
-                assert_eq!(calculate(f, d, &ui).unwrap(), format!("{}\n", &PREFIX[..len]));
+                assert_eq!(
+                    calculate(f, d, &ui).unwrap(),
+                    format!("{}\n", &PREFIX[..len])
+                );
             }
         }
     }

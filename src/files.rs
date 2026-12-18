@@ -6,17 +6,25 @@ use tempfile::NamedTempFile;
 
 pub fn ensure_new(path: &Path) -> Result<(), String> {
     if path.try_exists().map_err(|e| e.to_string())? {
-        return Err(format!("{} exists. Use --check or choose another output file.", path.display()));
+        return Err(format!(
+            "{} exists. Use --check or choose another output file.",
+            path.display()
+        ));
     }
     let parent = directory(path);
     if !parent.is_dir() {
-        return Err(format!("output folder does not exist: {}", parent.display()));
+        return Err(format!(
+            "output folder does not exist: {}",
+            parent.display()
+        ));
     }
     Ok(())
 }
 
 fn directory(path: &Path) -> &Path {
-    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }
 
 pub fn open_check(path: &Path, digits: u64) -> Result<File, String> {
@@ -52,7 +60,10 @@ pub fn compare(mut input: impl Read, expected: &[u8]) -> Result<(), String> {
             if pos >= 2 && pos + 1 < expected.len() {
                 return Err(format!("mismatch at decimal place {}", pos - 1));
             }
-            return Err(format!("mismatch at byte {} (integer part, point or newline)", pos + 1));
+            return Err(format!(
+                "mismatch at byte {} (integer part, point or newline)",
+                pos + 1
+            ));
         }
         offset += block.len();
     }
@@ -69,7 +80,8 @@ pub fn save(path: &Path, text: &str) -> Result<(), String> {
     f.sync_all().map_err(|e| e.to_string())?;
     f.rewind().map_err(|e| e.to_string())?;
     compare(f, text.as_bytes()).map_err(|e| format!("output readback failed: {e}"))?;
-    temp.persist_noclobber(path).map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+    temp.persist_noclobber(path)
+        .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
     Ok(())
 }
 
@@ -82,7 +94,10 @@ mod tests {
         let mut data = vec![b'1'; 150_000];
         let original = data.clone();
         data[65_536] = b'9';
-        assert_eq!(compare(&data[..], &original).unwrap_err(), "mismatch at decimal place 65535");
+        assert_eq!(
+            compare(&data[..], &original).unwrap_err(),
+            "mismatch at decimal place 65535"
+        );
         assert!(compare(&data[..], &data[..100]).is_err());
         assert!(compare(&data[..100], &data[..]).is_err());
     }

@@ -66,7 +66,7 @@ impl Accelerator {
         }
         let mut chosen = None;
         let mut report = driver.name.clone();
-        for words in [8192, 65_536] {
+        for words in [8192, 32_768] {
             if 8 * words > driver.max_points {
                 break;
             }
@@ -86,17 +86,35 @@ impl Accelerator {
             }
             report = format!(
                 "{}  |  {}-bit test  |  CPU {:.2} ms, GPU {:.2} ms",
-                driver.name, words * 64, cpu.as_secs_f64() * 1000., gpu.as_secs_f64() * 1000.
+                driver.name,
+                words * 64,
+                cpu.as_secs_f64() * 1000.,
+                gpu.as_secs_f64() * 1000.
             );
             if mode == Mode::Nvidia || gpu < cpu.mul_f64(0.90) {
-                chosen = Some(if mode == Mode::Nvidia { MIN_WORDS } else { words });
+                chosen = Some(if mode == Mode::Nvidia {
+                    MIN_WORDS
+                } else {
+                    words
+                });
                 break;
             }
         }
         if let Some(threshold) = chosen {
             let max_points = driver.max_points;
-            let session = Mutex::new(Session { driver, count: 0, failure: None });
-            Ok((Some(Self { session, threshold, max_points }), format!("{report}. GPU enabled.")))
+            let session = Mutex::new(Session {
+                driver,
+                count: 0,
+                failure: None,
+            });
+            Ok((
+                Some(Self {
+                    session,
+                    threshold,
+                    max_points,
+                }),
+                format!("{report}. GPU enabled."),
+            ))
         } else if mode == Mode::Nvidia {
             Err("insufficient memory for the GPU self-test".into())
         } else {
@@ -106,7 +124,10 @@ impl Accelerator {
 
     fn attempt(&self, a: &Natural, b: &Natural) -> Option<Natural> {
         let (x, y) = (a.as_limbs_asc().len(), b.as_limbs_asc().len());
-        if x.min(y) < self.threshold || x + y > self.max_points / 4 || x.max(y) > 4 * x.min(y) {
+        if x.min(y) < self.threshold
+            || (x + y).next_power_of_two() > self.max_points / 4
+            || x.max(y) > 4 * x.min(y)
+        {
             return None;
         }
         let mut session = self.session.try_lock().ok()?;
@@ -125,6 +146,42 @@ impl Accelerator {
         }
     }
 
+    pub fn benchmark(&self, digits: u64, ui: &Progress) -> Result<(), String> {
+        use crate::engine::{calculate, calculate_with, Formula};
+
+        let before = self.session.lock().map_err(|_| "lost device session")?.count;
+        ui.note("Benchmark 1/2  |  CPU");
+        let start = Instant::now();
+        let baseline = calculate(Formula::Chudnovsky, digits, ui)?;
+        let cpu = start.elapsed();
+        ui.note("Benchmark 2/2  |  CPU and OpenCL");
+        let start = Instant::now();
+        let accelerated = calculate_with(Formula::Chudnovsky, digits, ui, Some(self))?;
+        let gpu = start.elapsed();
+        if accelerated != baseline {
+            return Err("benchmark results disagree".into());
+        }
+        let state = self.session.lock().map_err(|_| "lost device session")?;
+        if let Some(error) = &state.failure {
+            return Err(format!("GPU disabled during benchmark: {error}"));
+        }
+        let used = state.count - before;
+        if used == 0 {
+            return Err("no products reached the GPU. Try a larger precision".into());
+        }
+        println!("PASS  All {digits} places agree. {used} OpenCL products.");
+        println!("CPU alone         {:.3} s", cpu.as_secs_f64());
+        println!("CPU with OpenCL   {:.3} s", gpu.as_secs_f64());
+        let speed = cpu.as_secs_f64() / gpu.as_secs_f64();
+        if speed >= 1.0 {
+            println!("CPU with OpenCL was {speed:.2}x as fast in this run.");
+        } else {
+            println!("CPU alone was {:.2}x as fast in this run.", 1.0 / speed);
+        }
+        println!("Times exclude startup, GPU calibration and file I/O.");
+        Ok(())
+    }
+
     pub fn report(&self, ui: &Progress) {
         if let Ok(session) = self.session.lock() {
             ui.note(&format!("{} products completed on NVIDIA", session.count));
@@ -136,16 +193,20 @@ impl Accelerator {
 }
 
 pub fn multiply(device: Option<&Accelerator>, a: &Natural, b: &Natural) -> Natural {
-    device.and_then(|gpu| gpu.attempt(a, b)).unwrap_or_else(|| a * b)
+    device
+        .and_then(|gpu| gpu.attempt(a, b))
+        .unwrap_or_else(|| a * b)
 }
 
 fn sample(words: usize, mut x: u64) -> Natural {
-    let limbs = (0..words).map(|_| {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        x
-    }).collect();
+    let limbs = (0..words)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        })
+        .collect();
     Natural::from_owned_limbs_asc(limbs)
 }
 
@@ -188,7 +249,10 @@ impl Driver {
         } else {
             CL_DEVICE_TYPE_GPU
         };
-        let device = get_all_devices(kind).map_err(message)?.into_iter().map(Device::new)
+        let device = get_all_devices(kind)
+            .map_err(message)?
+            .into_iter()
+            .map(Device::new)
             .filter(|d| testing || d.vendor_id().ok() == Some(0x10de))
             .filter(|d| d.endian_little().unwrap_or(false))
             .max_by_key(|d| d.global_mem_size().unwrap_or(0))
@@ -205,18 +269,24 @@ impl Driver {
         let context = Context::from_device(&device).map_err(message)?;
         let queue = CommandQueue::create_default(&context, 0).map_err(message)?;
         let program = Program::create_and_build_from_source(
-            &context, include_str!("ntt.cl"), "-cl-std=CL1.2"
+            &context,
+            include_str!("ntt.cl"),
+            "-cl-std=CL1.2",
         )?;
         let kernel = |name: &str| Kernel::create(&program, name).map_err(message);
         Ok(Self {
-            name, max_points, context, queue,
+            name,
+            max_points,
+            context,
+            queue,
             roots: kernel("make_roots")?,
             unpack: kernel("unpack")?,
             forward: kernel("forward")?,
             pointwise: kernel("pointwise")?,
             inverse: kernel("inverse")?,
             reconstruct: kernel("reconstruct")?,
-            workspace: None, host: vec![],
+            workspace: None,
+            host: vec![],
         })
     }
 
@@ -231,11 +301,15 @@ impl Driver {
         // SAFETY: all counts fit size_t, no host pointer is shared. The
         // root kernel writes exactly n/2 uint4 values into n u64 words.
         unsafe {
-            let allocate = |len| Buffer::<u64>::create(
-                &self.context, CL_MEM_READ_WRITE, len, ptr::null_mut()
-            ).map_err(message);
+            let allocate = |len| {
+                Buffer::<u64>::create(&self.context, CL_MEM_READ_WRITE, len, ptr::null_mut())
+                    .map_err(message)
+            };
             let space = Workspace {
-                size: n, roots: allocate(n)?, data: allocate(2 * n)?, io: allocate(n)?,
+                size: n,
+                roots: allocate(n)?,
+                data: allocate(2 * n)?,
+                io: allocate(n)?,
             };
             self.roots.set_arg(0, &space.roots.get()).map_err(message)?;
             self.roots.set_arg(1, &(n as u32)).map_err(message)?;
@@ -265,10 +339,12 @@ impl Driver {
         // Each butterfly accesses one unique pair of indices below n. The
         // table stride indexes roots computed for the current allocation.
         unsafe {
-            self.queue.enqueue_write_buffer(&mut space.io, CL_BLOCKING, 0, x, &[]).map_err(message)?;
-            self.queue.enqueue_write_buffer(
-                &mut space.io, CL_BLOCKING, std::mem::size_of_val(x), y, &[]
-            ).map_err(message)?;
+            self.queue
+                .enqueue_write_buffer(&mut space.io, CL_BLOCKING, 0, x, &[])
+                .map_err(message)?;
+            self.queue
+                .enqueue_write_buffer(&mut space.io, CL_BLOCKING, std::mem::size_of_val(x), y, &[])
+                .map_err(message)?;
             self.unpack.set_arg(0, &io).map_err(message)?;
             self.unpack.set_arg(1, &data).map_err(message)?;
             self.unpack.set_arg(2, &(x.len() as u32)).map_err(message)?;
@@ -302,9 +378,9 @@ impl Driver {
             self.reconstruct.set_arg(0, &io).map_err(message)?;
             self.reconstruct.set_arg(1, &(n as u32)).map_err(message)?;
             launch(&self.queue, &self.reconstruct, n)?;
-            self.queue.enqueue_read_buffer(
-                &space.io, CL_BLOCKING, 0, &mut self.host, &[]
-            ).map_err(message)?;
+            self.queue
+                .enqueue_read_buffer(&space.io, CL_BLOCKING, 0, &mut self.host, &[])
+                .map_err(message)?;
         }
         finish(&self.host, a, b)
     }
@@ -314,9 +390,9 @@ impl Driver {
 // exactly count work-items. OpenCL selects a compatible local group size.
 unsafe fn launch(queue: &CommandQueue, kernel: &Kernel, count: usize) -> Result<(), String> {
     unsafe {
-        queue.enqueue_nd_range_kernel(
-            kernel.get(), 1, ptr::null(), &count, ptr::null(), &[]
-        ).map_err(message)?;
+        queue
+            .enqueue_nd_range_kernel(kernel.get(), 1, ptr::null(), &count, ptr::null(), &[])
+            .map_err(message)?;
     }
     Ok(())
 }
@@ -373,7 +449,9 @@ mod tests {
     fn opencl_end_to_end() {
         // The Linux CI job sets this to "cpu" for PoCL. Developers can
         // request "nvidia" to test the installed vendor GPU explicitly.
-        let Ok(target) = std::env::var("PIFORGE_TEST_OPENCL") else { return };
+        let Ok(target) = std::env::var("PIFORGE_TEST_OPENCL") else {
+            return;
+        };
         assert!(matches!(target.as_str(), "cpu" | "nvidia"));
         let driver = Driver::open(target == "cpu").unwrap();
         let (device, report) = Accelerator::calibrate(driver, Mode::Nvidia).unwrap();
@@ -389,12 +467,16 @@ mod tests {
             }
         }
         let ui = Progress::new(false);
+        device.benchmark(100_000, &ui).unwrap();
         let computed = calculate_with(Formula::Chudnovsky, 100_000, &ui, Some(&device)).unwrap();
         let reference = calculate(Formula::Ramanujan, 100_000, &ui).unwrap();
         assert_eq!(computed, reference);
         let state = device.session.lock().unwrap();
         assert!(state.failure.is_none(), "{:?}", state.failure);
         assert!(state.count > 0);
-        eprintln!("Validated {} OpenCL products during full calculation", state.count);
+        eprintln!(
+            "Validated {} OpenCL products during full calculation",
+            state.count
+        );
     }
 }

@@ -31,3 +31,7 @@ To request the device explicitly or to run a CPU baseline, use PowerShell.
 The GPU accelerates eligible large products. The CPU keeps working on other
 products and handles the independent verification. Install a current NVIDIA
 driver with OpenCL support. No separate CUDA Toolkit is needed.
+
+To time both modes without saving files, double-click Benchmark NVIDIA.cmd.
+The benchmark compares every digit before reporting timings and excludes
+device initialization. It requires a working NVIDIA OpenCL driver.

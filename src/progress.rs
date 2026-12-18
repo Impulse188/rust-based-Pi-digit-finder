@@ -50,14 +50,22 @@ impl Progress {
                     } else {
                         ["|", "/", "-", "\\"][tick % 4].to_string()
                     };
-                    let _ = write!(io::stderr(), "\r{:>8.2}s  {label}  {status}", self.elapsed());
+                    let _ = write!(
+                        io::stderr(),
+                        "\r{:>8.2}s  {label}  {status}",
+                        self.elapsed()
+                    );
                     match recv.recv_timeout(Duration::from_millis(125)) {
                         Err(RecvTimeoutError::Timeout) => tick += 1,
                         _ => break,
                     }
                 }
                 let _ = write!(io::stderr(), "\r{:>8.2}s  {label}  ", self.elapsed());
-                let suffix = if total == 0 { "" } else { "[====================] 100%" };
+                let suffix = if total == 0 {
+                    ""
+                } else {
+                    "[====================] 100%"
+                };
                 let _ = writeln!(io::stderr(), "{suffix} ");
             });
             let result = work(&done);

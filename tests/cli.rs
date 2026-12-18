@@ -7,13 +7,24 @@ fn pi() -> Command {
 }
 
 fn success(output: Output) -> Vec<u8> {
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     output.stdout
 }
 
 fn check_reference(d: &str, hash: &str) {
-    let output = pi().args([d, "--stdout", "--verify", "--quiet", "-j", "2"]).output().unwrap();
-    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = pi()
+        .args([d, "--stdout", "--verify", "--quiet", "-j", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let bytes = success(output);
     assert_eq!(format!("{:x}", Sha256::digest(bytes)), hash, "{d} places");
 }
@@ -31,7 +42,10 @@ fn both_formulas_match_mpfr_vectors() {
 #[test]
 #[ignore = "one million places, run with cargo test --release -- --include-ignored"]
 fn million_places() {
-    let row = include_str!("../reference/testsums.txt").lines().last().unwrap();
+    let row = include_str!("../reference/testsums.txt")
+        .lines()
+        .last()
+        .unwrap();
     let (d, hash) = row.split_once(' ').unwrap();
     assert_eq!(d, "1000000");
     check_reference(d, hash);
@@ -80,8 +94,11 @@ fn clean_stdout_progress_on_stderr() {
 fn malformed_input_fails_before_creating_a_file() {
     let dir = tempfile::tempdir().unwrap();
     for args in [
-        ["-1", "-o", "out"], ["1.2m", "-o", "out"], ["10", "--threads", "0"],
-        ["1m", "--check", "missing"], ["1", "--stdout", "--check"],
+        ["-1", "-o", "out"],
+        ["1.2m", "-o", "out"],
+        ["10", "--threads", "0"],
+        ["1m", "--check", "missing"],
+        ["1", "--stdout", "--check"],
     ] {
         let out = pi().args(args).current_dir(dir.path()).output().unwrap();
         assert!(!out.status.success());

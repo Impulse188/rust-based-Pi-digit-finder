@@ -8,6 +8,7 @@ PiForge 1.0  |  Calculate and check the decimal digits of pi
   piforge                               Interactive mode
   piforge DIGITS [-o FILE | --stdout] [--verify] [--gpu | --cpu] [--threads N] [--quiet]
   piforge DIGITS --check FILE [--threads N] [--quiet]
+  piforge DIGITS --benchmark [--threads N]
 
 DIGITS counts places after the decimal point. Examples: 50, 100_000, 500k, 1m
 The result is truncated. The default file is pi-DIGITS.txt in this folder.
@@ -16,6 +17,7 @@ The result is truncated. The default file is pi-DIGITS.txt in this folder.
       --stdout        Send just the digits and one newline to standard output.
       --verify        Also recompute every digit with Ramanujan's formula.
       --check FILE    Check an existing file with Ramanujan's formula.
+      --benchmark     Compare CPU and NVIDIA runs without writing a file.
       --gpu           Require NVIDIA OpenCL and try eligible large products.
       --cpu           Disable automatic NVIDIA testing at 1m places and up.
   -j, --threads N     Use 1 to 256 workers. The default uses available CPUs.
@@ -32,6 +34,7 @@ pub enum Target {
     Save(PathBuf),
     Stdout,
     Check(PathBuf),
+    Benchmark,
 }
 
 #[derive(Debug)]
@@ -51,12 +54,18 @@ fn precision(input: &str) -> Result<u64, String> {
         Some(b'm' | b'M') => (&value[..value.len() - 1], 1_000_000),
         _ => (value, 1),
     };
-    if core.is_empty() || core.starts_with('_') || core.ends_with('_') || core.contains("__")
+    if core.is_empty()
+        || core.starts_with('_')
+        || core.ends_with('_')
+        || core.contains("__")
         || !core.bytes().all(|b| b.is_ascii_digit() || b == b'_')
     {
         return Err("use a whole number of decimal places, such as 1000, 250k or 1m".into());
     }
-    let d = core.replace('_', "").parse::<u64>().ok()
+    let d = core
+        .replace('_', "")
+        .parse::<u64>()
+        .ok()
         .and_then(|n| n.checked_mul(factor))
         .filter(|&n| n <= MAX_DIGITS);
     d.ok_or_else(|| format!("decimal count must be between 0 and {MAX_DIGITS}"))
@@ -70,7 +79,11 @@ fn ask(prompt: &str) -> Result<String, String> {
     eprint!("{prompt}");
     io::stderr().flush().map_err(|e| e.to_string())?;
     let mut line = String::new();
-    if io::stdin().read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+    if io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?
+        == 0
+    {
         return Err("input ended".into());
     }
     Ok(line.trim().to_owned())
@@ -101,14 +114,28 @@ fn interactive() -> Result<Options, String> {
         loop {
             let input = ask("Also recompute with a second formula? Slower [y/N]: ")?;
             match input.to_ascii_lowercase().as_str() {
-                "y" | "yes" => { verify = true; break; }
+                "y" | "yes" => {
+                    verify = true;
+                    break;
+                }
                 "" | "n" | "no" => break,
                 _ => eprintln!("Enter y or n."),
             }
         }
     }
-    let target = if check { Target::Check(path) } else { Target::Save(path) };
-    Ok(Options { digits, target, verify, quiet: false, threads: 0, mode: Mode::Auto })
+    let target = if check {
+        Target::Check(path)
+    } else {
+        Target::Save(path)
+    };
+    Ok(Options {
+        digits,
+        target,
+        verify,
+        quiet: false,
+        threads: 0,
+        mode: Mode::Auto,
+    })
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
@@ -119,7 +146,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
     let (mut verify, mut quiet, mut threads) = (false, false, 0);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "-h" | "--help" => { println!("{HELP}"); return Ok(None); }
+            "-h" | "--help" => {
+                println!("{HELP}");
+                return Ok(None);
+            }
             "-V" | "--version" => {
                 println!("PiForge {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
@@ -129,28 +159,41 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
                 if mode != Mode::Auto {
                     return Err("supply only one of --gpu and --cpu".into());
                 }
-                mode = if arg == "--gpu" { Mode::Nvidia } else { Mode::Cpu };
+                mode = if arg == "--gpu" {
+                    Mode::Nvidia
+                } else {
+                    Mode::Cpu
+                };
             }
             "-q" | "--quiet" => quiet = true,
             "-j" | "--threads" => {
                 if threads != 0 {
                     return Err("supply the thread count only once".into());
                 }
-                threads = args.next().and_then(|s| s.parse::<usize>().ok())
+                threads = args
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
                     .filter(|n| (1..=256).contains(n))
                     .ok_or("use --threads with a number from 1 to 256")?;
             }
-            "-o" | "--output" | "--check" | "--stdout" => {
+            "-o" | "--output" | "--check" | "--stdout" | "--benchmark" => {
                 if target.is_some() {
-                    return Err("choose just one of --output, --stdout or --check".into());
+                    return Err("choose just one output, check or benchmark mode".into());
                 }
-                let dest = if arg == "--stdout" {
+                let dest = if arg == "--benchmark" {
+                    Target::Benchmark
+                } else if arg == "--stdout" {
                     Target::Stdout
                 } else {
-                    let path = args.next().filter(|s| !s.is_empty() && !s.starts_with('-'))
+                    let path = args
+                        .next()
+                        .filter(|s| !s.is_empty() && !s.starts_with('-'))
                         .ok_or_else(|| format!("{arg} requires a filename"))?;
-                    if arg == "--check" { Target::Check(path.into()) }
-                    else { Target::Save(path.into()) }
+                    if arg == "--check" {
+                        Target::Check(path.into())
+                    } else {
+                        Target::Save(path.into())
+                    }
                 };
                 target = Some(dest);
             }
@@ -161,18 +204,35 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
     }
     let digits = count.ok_or("supply the number of decimal places. See --help")?;
     let target = target.unwrap_or_else(|| Target::Save(default_path(digits)));
+    if matches!(&target, Target::Benchmark) {
+        if mode != Mode::Auto || verify {
+            return Err("use --benchmark without --cpu, --gpu or --verify".into());
+        }
+        mode = Mode::Nvidia;
+    }
     if mode == Mode::Nvidia && matches!(&target, Target::Check(_)) {
         return Err("--check always uses the CPU. Omit --gpu".into());
     }
     if verify && matches!(&target, Target::Check(_)) {
         return Err("--check already uses the second formula. Omit --verify".into());
     }
-    Ok(Some(Options { digits, target, verify, quiet, threads, mode }))
+    Ok(Some(Options {
+        digits,
+        target,
+        verify,
+        quiet,
+        threads,
+        mode,
+    }))
 }
 
 pub fn read() -> Result<Option<Options>, String> {
-    let args = std::env::args_os().skip(1)
-        .map(|s| s.into_string().map_err(|_| "arguments must be valid Unicode"))
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|s| {
+            s.into_string()
+                .map_err(|_| "arguments must be valid Unicode")
+        })
         .collect::<Result<Vec<_>, _>>()?;
     if args.is_empty() {
         if io::stdin().is_terminal() {
@@ -193,19 +253,46 @@ mod tests {
         for (s, expected) in [("0", 0), ("1_024", 1024), ("8K", 8000), ("1m", 1_000_000)] {
             assert_eq!(precision(s), Ok(expected));
         }
-        for s in ["", "k", "-3", "+3", "1.5m", "1e6", "_9", "1__2", "99_",
-            "1,5m", "1001m", "18446744073709551616", "18446744073709551615k"]
-        {
+        for s in [
+            "",
+            "k",
+            "-3",
+            "+3",
+            "1.5m",
+            "1e6",
+            "_9",
+            "1__2",
+            "99_",
+            "1,5m",
+            "1001m",
+            "18446744073709551616",
+            "18446744073709551615k",
+        ] {
             assert!(precision(s).is_err(), "{s}");
         }
     }
 
     #[test]
     fn rejects_conflicts_and_missing_values() {
-        for s in ["10 --gpu --cpu", "10 --gpu --check x", "12 --stdout -o x", "2 --check x --verify", "--quiet", "10 20",
-            "1 -j 0", "1 --threads 257", "1 -o", "1 --check --quiet", "4 --bogus"]
-        {
-            assert!(parse(s.split_whitespace().map(String::from)).is_err(), "{s}");
+        for s in [
+            "10 --benchmark --cpu",
+            "10 --benchmark -o bad",
+            "10 --gpu --cpu",
+            "10 --gpu --check x",
+            "12 --stdout -o x",
+            "2 --check x --verify",
+            "--quiet",
+            "10 20",
+            "1 -j 0",
+            "1 --threads 257",
+            "1 -o",
+            "1 --check --quiet",
+            "4 --bogus",
+        ] {
+            assert!(
+                parse(s.split_whitespace().map(String::from)).is_err(),
+                "{s}"
+            );
         }
     }
 }

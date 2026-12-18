@@ -67,3 +67,19 @@ Dropping g digits yields the same prefix for all three integers unless the guard
 - A new file is synchronized and read back before publication. The comparison validates every byte, including the final newline.
 
 The test vectors in `reference/testsums.txt` were generated from separately rounded lower and upper MPFR bounds on π. Converting both bounds downward to the requested decimal precision gave identical digits. The SHA-256 values cover the leading 3, any point and fractional digits, and a single LF. For reproducibility, `reference/generate.py` regenerates the vectors on 64-bit Linux with Python 3 and libmpfr.so.6. Run it from a scratch directory if you want to preserve existing reference files.
+
+
+## Exact GPU multiplication
+
+The OpenCL path splits the two nonnegative integers into base-65,536 coefficients, four per 64-bit limb. It zero-pads the two inputs to the same power of two N, at least the sum of their lengths. This makes the cyclic convolution agree with the ordinary product coefficients. The last coefficient before carrying must be zero.
+
+| Prime | Primitive root | Power-of-two factor of prime minus one |
+|---|---|---|
+| 2,013,265,921 | 31 | 2²⁷ |
+| 1,811,939,329 | 13 | 2²⁶ |
+
+The program limits N to 2²⁶. Every coefficient is at most 2²⁵ × 65,535², below the product of the primes and safely within a 64-bit unsigned integer. The two number-theoretic transforms therefore recover the integer convolution exactly via the Chinese remainder theorem, assuming correct execution. The inverse of the first prime modulo the second is −9. Each inverse transform also scales by the modular inverse of N.
+
+The forward transforms leave data in bit-reversed order. The matching inverse restores natural order without an extra permutation. The device caches twiddle factors, and each stage uses disjoint pairs with the in-order command queue separating stages. The CPU propagates carries and checks coefficient bounds, padding, the final carry and both product residues. The modular checks use different primes from the transforms.
+
+The device buffers require 32N bytes, at most 2 GiB. The program also respects the device's reported single-allocation limit and caps total buffer storage at half of reported global memory. Unsupported, highly unbalanced, very small and concurrent products use the CPU. Host memory is also required for returned coefficients and carry propagation.
