@@ -28,19 +28,25 @@ pub enum Mode {
 static FILTER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 pub fn select(name: &str) -> Result<(), String> {
-    let value=name.trim().to_ascii_lowercase();
-    if value.is_empty() { return Err("empty GPU name".into()) }
-    FILTER.set(value).map_err(|_| "multiple GPU names supplied".into())
+    let value = name.trim().to_ascii_lowercase();
+    if value.is_empty() {
+        return Err("empty GPU name".into());
+    }
+    FILTER
+        .set(value)
+        .map_err(|_| "multiple GPU names supplied".into())
 }
 
-pub fn rank(name:&str, bytes:usize) -> Option<(bool,usize)> {
+pub fn rank(name: &str, bytes: usize) -> Option<(bool, usize)> {
     preference(name, bytes, FILTER.get().map(String::as_str))
 }
 
-fn preference(name:&str, bytes:usize, filter:Option<&str>) -> Option<(bool,usize)> {
-    let lower=name.to_ascii_lowercase();
-    if filter.is_some_and(|part|!lower.contains(part)) {return None}
-    Some((lower.contains("rtx 5080"),bytes))
+fn preference(name: &str, bytes: usize, filter: Option<&str>) -> Option<(bool, usize)> {
+    let lower = name.to_ascii_lowercase();
+    if filter.is_some_and(|part| !lower.contains(part)) {
+        return None;
+    }
+    Some((lower.contains("rtx 5080"), bytes))
 }
 
 enum Backend {
@@ -49,13 +55,16 @@ enum Backend {
 }
 
 impl Backend {
-    fn multiply(&mut self,a:&Natural,b:&Natural)->Result<Natural,String>{
-        match self {Self::Cuda(d)=>d.multiply(a,b), Self::OpenCl(d)=>d.multiply(a,b)}
-    }
-    fn properties(&self)->(String,usize){
+    fn multiply(&mut self, a: &Natural, b: &Natural) -> Result<Natural, String> {
         match self {
-            Self::Cuda(d)=>(d.name.clone(),d.max_points),
-            Self::OpenCl(d)=>(format!("OpenCL / {}", d.name),d.max_points)
+            Self::Cuda(d) => d.multiply(a, b),
+            Self::OpenCl(d) => d.multiply(a, b),
+        }
+    }
+    fn properties(&self) -> (String, usize) {
+        match self {
+            Self::Cuda(d) => (d.name.clone(), d.max_points),
+            Self::OpenCl(d) => (format!("OpenCL / {}", d.name), d.max_points),
         }
     }
 }
@@ -75,17 +84,21 @@ struct Session {
 impl Accelerator {
     pub fn start(mode: Mode, digits: u64, ui: &Progress) -> Result<Option<Self>, String> {
         if mode == Mode::Cpu || (mode == Mode::Auto && digits < AUTO_DIGITS) {
-            ui.note(if mode==Mode::Cpu {"CPU selected by request."} else {"CPU selected for this small calculation."});
+            ui.note(if mode == Mode::Cpu {
+                "CPU selected by request."
+            } else {
+                "CPU selected for this small calculation."
+            });
             return Ok(None);
         }
         let result = ui.stage("Test dedicated NVIDIA device", 0, |_| {
-            let native=crate::cuda::Cuda::open().and_then(|d| Self::calibrate(Backend::Cuda(d),mode));
+            let native =
+                crate::cuda::Cuda::open().and_then(|d| Self::calibrate(Backend::Cuda(d), mode));
             match native {
-                Err(e) if mode!=Mode::Cuda => {
-                    Driver::open(false).and_then(|d|Self::calibrate(Backend::OpenCl(d),mode))
-                        .map_err(|fallback|format!("CUDA: {e}. OpenCL: {fallback}"))
-                },
-                other=>other
+                Err(e) if mode != Mode::Cuda => Driver::open(false)
+                    .and_then(|d| Self::calibrate(Backend::OpenCl(d), mode))
+                    .map_err(|fallback| format!("CUDA: {e}. OpenCL: {fallback}")),
+                other => other,
             }
         });
         match result {
@@ -108,7 +121,7 @@ impl Accelerator {
             return Err("GPU carry-chain test disagreed with CPU".into());
         }
         let mut chosen = None;
-        let (name,max_points) = driver.properties();
+        let (name, max_points) = driver.properties();
         let mut report = name.clone();
         for words in [8192, 32_768] {
             if 8 * words > max_points {
@@ -136,16 +149,11 @@ impl Accelerator {
                 gpu.as_secs_f64() * 1000.
             );
             if mode != Mode::Auto || gpu < cpu.mul_f64(0.90) {
-                chosen = Some(if mode != Mode::Auto {
-                    MIN_WORDS
-                } else {
-                    words
-                });
+                chosen = Some(if mode != Mode::Auto { MIN_WORDS } else { words });
                 break;
             }
         }
         if let Some(threshold) = chosen {
-
             let session = Mutex::new(Session {
                 driver,
                 count: 0,
@@ -193,7 +201,11 @@ impl Accelerator {
     pub fn benchmark(&self, digits: u64, ui: &Progress) -> Result<(), String> {
         use crate::engine::{calculate, calculate_with, Formula};
 
-        let before = self.session.lock().map_err(|_| "lost device session")?.count;
+        let before = self
+            .session
+            .lock()
+            .map_err(|_| "lost device session")?
+            .count;
         ui.note("Benchmark 1/2  |  CPU");
         let start = Instant::now();
         let baseline = calculate(Formula::Chudnovsky, digits, ui)?;
@@ -226,9 +238,11 @@ impl Accelerator {
         Ok(())
     }
 
-    pub fn require_success(&self)->Result<(),String>{
-        let state=self.session.lock().map_err(|_|"device lock lost")?;
-        if let Some(e)=&state.failure{return Err(format!("required GPU failed: {e}"))}
+    pub fn require_success(&self) -> Result<(), String> {
+        let state = self.session.lock().map_err(|_| "device lock lost")?;
+        if let Some(e) = &state.failure {
+            return Err(format!("required GPU failed: {e}"));
+        }
         Ok(())
     }
 
@@ -307,9 +321,11 @@ impl Driver {
             .filter(|d| d.endian_little().unwrap_or(false))
             .filter(|d| testing || !d.host_unified_memory().unwrap_or(true))
             .filter_map(|d| {
-                let score=rank(&d.name().ok()?, d.global_mem_size().ok()? as usize)?;
-                Some((score,d))
-            }).max_by_key(|(score,_)| *score).map(|(_,d)|d)
+                let score = rank(&d.name().ok()?, d.global_mem_size().ok()? as usize)?;
+                Some((score, d))
+            })
+            .max_by_key(|(score, _)| *score)
+            .map(|(_, d)| d)
             .ok_or("no compatible OpenCL device")?;
         let name = device.name().map_err(message)?;
         // Each transform point needs 32 bytes. Reserve at most half the
@@ -485,8 +501,11 @@ mod tests {
 
     #[test]
     fn prefer_5080_and_honor_filter() {
-        assert!(preference("NVIDIA RTX 5080 Laptop GPU",16,None)>preference("NVIDIA RTX A6000",48,None));
-        assert!(preference("NVIDIA RTX 4090",24,Some("5080")).is_none());
+        assert!(
+            preference("NVIDIA RTX 5080 Laptop GPU", 16, None)
+                > preference("NVIDIA RTX A6000", 48, None)
+        );
+        assert!(preference("NVIDIA RTX 4090", 24, Some("5080")).is_none());
     }
 
     #[test]
@@ -514,7 +533,8 @@ mod tests {
         };
         assert!(matches!(target.as_str(), "cpu" | "nvidia"));
         let driver = Driver::open(target == "cpu").unwrap();
-        let (device, report) = Accelerator::calibrate(Backend::OpenCl(driver), Mode::Nvidia).unwrap();
+        let (device, report) =
+            Accelerator::calibrate(Backend::OpenCl(driver), Mode::Nvidia).unwrap();
         eprintln!("{report}");
         let device = device.unwrap();
         {

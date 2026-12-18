@@ -257,7 +257,9 @@ mod platform {
     static SERIAL: AtomicU64 = AtomicU64::new(0);
 
     pub fn open(path: &Path) -> Result<Directory, String> {
-        let dir = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+        let dir = path
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let prefix = dir.join(format!(".piforge-{}-", std::process::id()));
         let units: Vec<_> = prefix.as_os_str().encode_wide().collect();
         if units.len() > MAX_PATH_UNITS - 17 || units.contains(&0) {
@@ -367,7 +369,9 @@ mod tests {
             let mut p = ALLOCATOR.alloc_zeroed(big);
             assert!(!p.is_null());
             assert_eq!(p.addr() % big.align(), 0);
-            assert!(std::slice::from_raw_parts(p, big.size()).iter().all(|v| *v == 0));
+            assert!(std::slice::from_raw_parts(p, big.size())
+                .iter()
+                .all(|v| *v == 0));
             p.write_bytes(0xa5, big.size());
             p = ALLOCATOR.realloc(p, big, small.size());
             assert!(!p.is_null());
@@ -399,29 +403,38 @@ mod tests {
     }
 }
 
-#[cfg(target_os="linux")]
-pub fn available(path:&Path)->Option<u64>{
-    use std::{os::unix::ffi::OsStrExt,ffi::CString};
-    let path=CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut stats=std::mem::MaybeUninit::<libc::statvfs>::uninit();
+#[cfg(target_os = "linux")]
+pub fn available(path: &Path) -> Option<u64> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: the input path is terminated. Success initializes the output.
-    unsafe{
-        if libc::statvfs(path.as_ptr(),stats.as_mut_ptr())!=0 {return None}
-        let s=stats.assume_init();
+    unsafe {
+        if libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) != 0 {
+            return None;
+        }
+        let s = stats.assume_init();
         Some((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
     }
 }
 
 #[cfg(windows)]
-pub fn available(path:&Path)->Option<u64>{
+pub fn available(path: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
-    let name:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut bytes=0u64;
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut bytes = 0u64;
     // SAFETY: a valid terminated path and an output pointer to one ULARGE_INTEGER.
-    let result=unsafe{windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
-        name.as_ptr(),&mut bytes,ptr::null_mut(),ptr::null_mut()
-    )};
-    (result!=0).then_some(bytes)
+    let result = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            name.as_ptr(),
+            &mut bytes,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    (result != 0).then_some(bytes)
 }
-#[cfg(not(any(windows,target_os="linux")))]
-pub fn available(_: &Path)->Option<u64>{None}
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn available(_: &Path) -> Option<u64> {
+    None
+}

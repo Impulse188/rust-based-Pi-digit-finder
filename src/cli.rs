@@ -1,4 +1,8 @@
-use crate::{engine::MAX_DIGITS, gpu::Mode, range::{parse_count, Prefix}};
+use crate::{
+    engine::MAX_DIGITS,
+    gpu::Mode,
+    range::{parse_count, Prefix},
+};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
@@ -166,12 +170,15 @@ fn interactive() -> Result<Options, String> {
         Target::Save(path)
     };
     if !check {
-        let choice=ask("Compute device [Enter = auto, 1 = RTX 5080 CUDA, 2 = CPU]: ")?;
-        match choice.trim(){
-            ""|"0"=>{},
-            "1"=>{options.mode=Mode::Cuda;options.gpu_name=Some("5080".into())},
-            "2"=>options.mode=Mode::Cpu,
-            _=>return Err("invalid device choice".into())
+        let choice = ask("Compute device [Enter = auto, 1 = RTX 5080 CUDA, 2 = CPU]: ")?;
+        match choice.trim() {
+            "" | "0" => {}
+            "1" => {
+                options.mode = Mode::Cuda;
+                options.gpu_name = Some("5080".into())
+            }
+            "2" => options.mode = Mode::Cpu,
+            _ => return Err("invalid device choice".into()),
         }
     }
     options.target = target;
@@ -187,7 +194,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
     let mut work: Option<PathBuf> = None;
     let mut plan = false;
     let mut mode = Mode::Auto;
-    let mut gpu_name=None;
+    let mut gpu_name = None;
     let mut target = None;
     let (mut verify, mut quiet, mut threads) = (false, false, 0);
     while let Some(arg) = args.next() {
@@ -209,23 +216,37 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
                 offset = Some(precision(&args.next().ok_or("--start requires a count")?)?);
             }
             "--prefix" | "--work-dir" | "--resume" => {
-                let dest = if arg == "--prefix" { &mut prefix } else { &mut work };
+                let dest = if arg == "--prefix" {
+                    &mut prefix
+                } else {
+                    &mut work
+                };
                 if dest.is_some() {
                     return Err(format!("duplicate path option {arg}"));
                 }
-                let path = args.next().filter(|s| !s.is_empty() && !s.starts_with('-'))
+                let path = args
+                    .next()
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
                     .ok_or_else(|| format!("{arg} requires a path"))?;
                 *dest = Some(path.into());
             }
             "--gpu-name" => {
-                if gpu_name.is_some(){return Err("duplicate GPU name".into())}
-                gpu_name=Some(args.next().filter(|x|!x.trim().is_empty()&&!x.starts_with('-')).ok_or("give a GPU model after --gpu-name")?);
+                if gpu_name.is_some() {
+                    return Err("duplicate GPU name".into());
+                }
+                gpu_name = Some(
+                    args.next()
+                        .filter(|x| !x.trim().is_empty() && !x.starts_with('-'))
+                        .ok_or("give a GPU model after --gpu-name")?,
+                );
             }
             "--gpu" | "--cuda" | "--cpu" => {
                 if mode != Mode::Auto {
                     return Err("use just one of --cuda, --gpu and --cpu".into());
                 }
-                mode = if arg=="--cuda" {Mode::Cuda} else if arg == "--gpu" {
+                mode = if arg == "--cuda" {
+                    Mode::Cuda
+                } else if arg == "--gpu" {
                     Mode::Nvidia
                 } else {
                     Mode::Cpu
@@ -284,18 +305,25 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
     if start > MAX_DIGITS - digits {
         return Err(format!("the offset plus new digits exceeds {MAX_DIGITS}"));
     }
-    let target = target.unwrap_or_else(|| Target::Save(default_path(digits, start, prefix.is_some())));
+    let target =
+        target.unwrap_or_else(|| Target::Save(default_path(digits, start, prefix.is_some())));
     if matches!(&target, Target::Benchmark) {
         if mode == Mode::Cpu || verify {
             return Err("use --benchmark without --cpu or --verify".into());
         }
-        if mode==Mode::Auto {mode = Mode::Nvidia;}
+        if mode == Mode::Auto {
+            mode = Mode::Nvidia;
+        }
     }
-    if gpu_name.is_some(){
-        if mode==Mode::Cpu {return Err("--gpu-name conflicts with --cpu".into())}
-        if mode==Mode::Auto {mode=Mode::Nvidia}
+    if gpu_name.is_some() {
+        if mode == Mode::Cpu {
+            return Err("--gpu-name conflicts with --cpu".into());
+        }
+        if mode == Mode::Auto {
+            mode = Mode::Nvidia
+        }
     }
-    if matches!(mode,Mode::Nvidia|Mode::Cuda) && matches!(&target, Target::Check(_)) {
+    if matches!(mode, Mode::Nvidia | Mode::Cuda) && matches!(&target, Target::Check(_)) {
         return Err("--check always uses the CPU. Omit --gpu".into());
     }
     if verify && matches!(&target, Target::Check(_)) {
@@ -365,7 +393,9 @@ mod tests {
     #[test]
     fn offsets_workspaces_and_plans() {
         let args = "1m --start 3.14T --resume disk --plan";
-        let opts = parse(args.split_whitespace().map(String::from)).unwrap().unwrap();
+        let opts = parse(args.split_whitespace().map(String::from))
+            .unwrap()
+            .unwrap();
         assert_eq!(opts.start, 3_140_000_000_000);
         assert_eq!(opts.digits, 1_000_000);
         assert_eq!(opts.work, Some(PathBuf::from("disk")));
@@ -378,7 +408,9 @@ mod tests {
         let opts = parse(args).unwrap().unwrap();
         assert_eq!(opts.start, 5);
         assert_eq!(opts.prefix.as_ref(), Some(&file));
-        let args = ["1", "--prefix", path, "--start", "6"].into_iter().map(String::from);
+        let args = ["1", "--prefix", path, "--start", "6"]
+            .into_iter()
+            .map(String::from);
         assert!(parse(args).is_err());
     }
 

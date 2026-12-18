@@ -92,7 +92,8 @@ impl Prefix {
         let tail_len = len.min(3);
         let mut buf = [0u8; 3];
         let tail = &mut buf[..tail_len as usize];
-        file.seek(SeekFrom::Start(len - tail_len)).map_err(read_error)?;
+        file.seek(SeekFrom::Start(len - tail_len))
+            .map_err(read_error)?;
         file.read_exact(tail).map_err(read_error)?;
         let ending: &'static [u8] = if tail.ends_with(b"\r\n") {
             b"\r\n"
@@ -161,7 +162,9 @@ impl Prefix {
             .read_exact(&mut actual[..header.len()])
             .map_err(read_error)?;
         if &actual[..header.len()] != header {
-            return Err("prefix must start with 3 and use a decimal point before the digits".into());
+            return Err(
+                "prefix must start with 3 and use a decimal point before the digits".into(),
+            );
         }
         self.compared = 0;
         Ok(())
@@ -169,33 +172,48 @@ impl Prefix {
 
     // Parse the known leading quotient as a balanced tree. At most one
     // 256 KiB text block is in memory. Its resulting integer can be SSD-backed.
-    pub fn integer(&mut self) -> Result<Natural,String> {
+    pub fn integer(&mut self) -> Result<Natural, String> {
         self.rewind()?;
-        let count=self.count;
-        let mut check=Residues::new(3);
-        let value=self.read_number(count,true,&mut check)?;
+        let count = self.count;
+        let mut check = Residues::new(3);
+        let value = self.read_number(count, true, &mut check)?;
         self.finish()?;
-        if Residues::big(&value)!=check {return Err("prefix conversion failed".into())}
+        if Residues::big(&value) != check {
+            return Err("prefix conversion failed".into());
+        }
         Ok(value)
     }
 
-    fn read_number(&mut self,n:u64,first:bool,check:&mut Residues)->Result<Natural,String>{
-        if n>262144 {
-            let right=n/2;
-            let a=self.read_number(n-right,first,check)?;
-            let b=self.read_number(right,false,check)?;
-            return Ok(a*Natural::from(10u8).pow(right)+b);
+    fn read_number(
+        &mut self,
+        n: u64,
+        first: bool,
+        check: &mut Residues,
+    ) -> Result<Natural, String> {
+        if n > 262144 {
+            let right = n / 2;
+            let a = self.read_number(n - right, first, check)?;
+            let b = self.read_number(right, false, check)?;
+            return Ok(a * Natural::from(10u8).pow(right) + b);
         }
-        let skip=usize::from(first);
-        let mut buf=vec![b'3';skip+n as usize];
-        self.reader.read_exact(&mut buf[skip..]).map_err(read_error)?;
+        let skip = usize::from(first);
+        let mut buf = vec![b'3'; skip + n as usize];
+        self.reader
+            .read_exact(&mut buf[skip..])
+            .map_err(read_error)?;
         for &d in &buf[skip..] {
-            if !d.is_ascii_digit(){return Err(format!("invalid prefix digit at place {}",self.compared+1))}
-            *check=*check*Residues::new(10)+Residues::new((d-b'0') as u64);
-            self.compared+=1;
+            if !d.is_ascii_digit() {
+                return Err(format!(
+                    "invalid prefix digit at place {}",
+                    self.compared + 1
+                ));
+            }
+            *check = *check * Residues::new(10) + Residues::new((d - b'0') as u64);
+            self.compared += 1;
         }
-        let s=std::str::from_utf8(&buf).map_err(|e|e.to_string())?;
-        s.parse::<Natural>().map_err(|_|"invalid decimal prefix".into())
+        let s = std::str::from_utf8(&buf).map_err(|e| e.to_string())?;
+        s.parse::<Natural>()
+            .map_err(|_| "invalid decimal prefix".into())
     }
 
     /// Check the syntax only. Leave the stream ready for compare_chunk.
@@ -221,7 +239,10 @@ impl Prefix {
         while left != 0 {
             let bytes = self.reader.fill_buf().map_err(read_error)?;
             if bytes.is_empty() {
-                return Err(format!("prefix ended after {} decimal places", self.compared));
+                return Err(format!(
+                    "prefix ended after {} decimal places",
+                    self.compared
+                ));
             }
             let take = left.min(bytes.len() as u64) as usize;
             let got = &bytes[..take];
@@ -293,10 +314,34 @@ mod tests {
     #[test]
     fn invalid_inexact_and_overflowing_counts_fail() {
         for text in [
-            "", "+1", "-1", "1.0", "k", "0.0001k", "0.0000000000001T", "1.5.2k",
-            "1..k", ".5k", "1.k", "1._5k", "1_.5k", "1__2", "_1k", "1_k", "1_",
-            "1.0_k", "1 2", "1  k", "1e6", "1,000", "1.3MB", "１T", "1⁹",
-            "18446744073709551616", "18446744073709551615K", "18446744.073709551616T",
+            "",
+            "+1",
+            "-1",
+            "1.0",
+            "k",
+            "0.0001k",
+            "0.0000000000001T",
+            "1.5.2k",
+            "1..k",
+            ".5k",
+            "1.k",
+            "1._5k",
+            "1_.5k",
+            "1__2",
+            "_1k",
+            "1_k",
+            "1_",
+            "1.0_k",
+            "1 2",
+            "1  k",
+            "1e6",
+            "1,000",
+            "1.3MB",
+            "１T",
+            "1⁹",
+            "18446744073709551616",
+            "18446744073709551615K",
+            "18446744.073709551616T",
         ] {
             assert!(parse_count(text).is_err(), "{text}");
         }
@@ -328,8 +373,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("known.txt");
         for invalid in [
-            "", "\n", "3.", "3.\r\n", " 3.1", "4", "1.23", "3,14", "3.14 ",
-            "3.1 4", "3.1.4", "3.1\n4", "3.1\n\n", "3.1\r", "3.１",
+            "", "\n", "3.", "3.\r\n", " 3.1", "4", "1.23", "3,14", "3.14 ", "3.1 4", "3.1.4",
+            "3.1\n4", "3.1\n\n", "3.1\r", "3.１",
         ] {
             fs::write(&path, invalid).unwrap();
             let check = Prefix::open(&path, None).and_then(|mut p| p.validate());
@@ -360,7 +405,10 @@ mod tests {
         p.rewind().unwrap();
         bytes[BUFFER + 2] = b'0';
         let err = p.compare_chunk(&bytes[2..]).unwrap_err();
-        assert_eq!(err, format!("prefix mismatch at decimal place {}", BUFFER + 1));
+        assert_eq!(
+            err,
+            format!("prefix mismatch at decimal place {}", BUFFER + 1)
+        );
     }
 
     #[test]

@@ -4,8 +4,29 @@ use crate::engine::{Formula, Triple};
 use malachite_nz::{natural::Natural, platform::Limb};
 use std::ops::{Add, Mul, Neg};
 
-const M: u64 = 1_000_000_007;
-const N: u64 = 1_000_000_009;
+// Both primes exceed all individual factorial factors through 10T places.
+// Smaller primes can divide both products at high indices, blinding the audit.
+const M: u64 = (1 << 61) - 1;
+const N: u64 = (1 << 61) - 31;
+
+#[inline]
+fn normalize(x: u64, prime: u64) -> u64 {
+    if x >= prime {
+        x - prime
+    } else {
+        x
+    }
+}
+
+// For p = 2^61 - c, fold the high bits using 2^61 = c (mod p).
+// For x < 2^122 and c <= 31 the first fold is < 32 * 2^61.
+// The second is at most 2^61 - 1 + 31^2, so one subtraction suffices.
+#[inline]
+fn reduce(x: u128, prime: u64) -> u64 {
+    let c = (1 << 61) - prime;
+    let folded = (x & M as u128) + (x >> 61) * c as u128;
+    normalize((folded as u64 & M) + (folded >> 61) as u64 * c, prime)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Residues(u64, u64);
@@ -39,14 +60,17 @@ impl Residues {
 impl Add for Residues {
     type Output = Self;
     fn add(self, rhs: Self) -> Self {
-        Self((self.0 + rhs.0) % M, (self.1 + rhs.1) % N)
+        Self(normalize(self.0 + rhs.0, M), normalize(self.1 + rhs.1, N))
     }
 }
 
 impl Mul for Residues {
     type Output = Self;
     fn mul(self, rhs: Self) -> Self {
-        Self((self.0 * rhs.0) % M, (self.1 * rhs.1) % N)
+        Self(
+            reduce(self.0 as u128 * rhs.0 as u128, M),
+            reduce(self.1 as u128 * rhs.1 as u128, N),
+        )
     }
 }
 
@@ -91,25 +115,34 @@ pub(crate) fn series(f: Formula, n: u64, got: &Triple) -> Result<SumCheck, Strin
 // After discarding low words for the final ratio, independently verify
 // that each original integer is exactly high * 2^bits + low.
 impl SumCheck {
-    pub fn shorten(&mut self, q:&mut Natural, t:&mut Natural, w:u64)->Result<(),String>{
+    pub fn shorten(&mut self, q: &mut Natural, t: &mut Natural, w: u64) -> Result<(), String> {
         let keep = (w * 3322).div_ceil(64000) as usize + 2;
         let drop_words = q.as_limbs_asc().len().saturating_sub(keep);
-        if drop_words==0 {return Ok(())}
+        if drop_words == 0 {
+            return Ok(());
+        }
         let base = R::new(2).pow(64 * drop_words as u64);
-        let trim=|v:&mut Natural, expected:&mut R|->Result<(),String>{
-            if v.as_limbs_asc().len()<=drop_words {return Err("short denominator".into())}
-            let (low,high)=v.as_limbs_asc().split_at(drop_words);
-            let radix=R::new(2).pow(64);
-            let rest=low.iter().rev().fold(R::new(0),|a,&b|a*radix+R::new(b));
-            let top=Natural::from_limbs_asc(high);
-            let check=R::big(&top);
-            if check*base+rest!=*expected {return Err("precision reduction failed".into())}
-            *v=top;
-            *expected=check;
+        let trim = |v: &mut Natural, expected: &mut R| -> Result<(), String> {
+            if v.as_limbs_asc().len() <= drop_words {
+                return Err("short denominator".into());
+            }
+            let (low, high) = v.as_limbs_asc().split_at(drop_words);
+            let radix = R::new(2).pow(64);
+            let rest = low
+                .iter()
+                .rev()
+                .fold(R::new(0), |a, &b| a * radix + R::new(b));
+            let top = Natural::from_limbs_asc(high);
+            let check = R::big(&top);
+            if check * base + rest != *expected {
+                return Err("precision reduction failed".into());
+            }
+            *v = top;
+            *expected = check;
             Ok(())
         };
-        trim(q,&mut self.q)?;
-        trim(t,&mut self.t)
+        trim(q, &mut self.q)?;
+        trim(t, &mut self.t)
     }
 }
 
@@ -148,11 +181,15 @@ pub(crate) fn division(
 
 pub(crate) fn decimal(bytes: &[u8], expected: R) -> Result<(), String> {
     let mut value = R::new(0);
-    for &byte in bytes {
-        if !byte.is_ascii_digit() {
-            return Err("invalid character in decimal conversion".into());
+    for block in bytes.chunks(18) {
+        let mut part = 0u64;
+        for &byte in block {
+            if !byte.is_ascii_digit() {
+                return Err("invalid character in decimal conversion".into());
+            }
+            part = part * 10 + u64::from(byte - b'0');
         }
-        value = value * R::new(10) + R::new(u64::from(byte - b'0'));
+        value = value * R::new(10u64.pow(block.len() as u32)) + R::new(part);
     }
     if value != expected {
         return Err("decimal conversion failed the modular check".into());
@@ -164,6 +201,24 @@ pub(crate) fn decimal(bytes: &[u8], expected: R) -> Result<(), String> {
 mod tests {
     use super::*;
     use malachite_base::num::arithmetic::traits::{DivMod, SqrtRem};
+
+    #[test]
+    fn folded_products_match_wide_remainders() {
+        let mut seed = 17u64;
+        for prime in [M, N] {
+            for x in [0, 1, prime - 1, prime, prime + 1, u64::MAX] {
+                for y in [0, 1, prime - 1, prime, prime + 1, u64::MAX] {
+                    let v = (x % prime) as u128 * (y % prime) as u128;
+                    assert_eq!(reduce(v, prime), (v % prime as u128) as u64);
+                }
+            }
+            for _ in 0..10_000 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let v = (seed & M) as u128 * (seed.rotate_left(23) & M) as u128;
+                assert_eq!(reduce(v, prime), (v % prime as u128) as u64);
+            }
+        }
+    }
 
     #[test]
     fn reject_injected_faults() {

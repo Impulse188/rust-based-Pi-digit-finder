@@ -99,7 +99,7 @@ impl Api {
     fn choose(&self) -> Result<i32, String> {
         let mut count = 0;
         let mut best = None;
-        let mut largest = (false,0usize);
+        let mut largest = (false, 0usize);
         // SAFETY: enumeration starts after cuInit. Every out parameter refers
         // to a writable scalar of the size specified by the driver ABI.
         unsafe {
@@ -108,26 +108,31 @@ impl Api {
             for ordinal in 0..count {
                 let (mut dev, mut major, mut minor, mut bytes) = (0, 0, 0, 0);
                 let mut integrated = 1;
-                let mut name = [0u8;256];
+                let mut name = [0u8; 256];
                 // CUDA device attributes 75 and 76 are compute capability.
                 if (self.device)(&mut dev, ordinal) == 0
-                    && (self.attribute)(&mut integrated, 18, dev) == 0 && integrated == 0
-                    && (self.name)(name.as_mut_ptr().cast(),255,dev) == 0
+                    && (self.attribute)(&mut integrated, 18, dev) == 0
+                    && integrated == 0
+                    && (self.name)(name.as_mut_ptr().cast(), 255, dev) == 0
                     && (self.attribute)(&mut major, 75, dev) == 0
                     && (self.attribute)(&mut minor, 76, dev) == 0
                     && (major, minor) >= (7, 5)
                     && (self.total)(&mut bytes, dev) == 0
-
                 {
-                    let end=name.iter().position(|&b|b==0).unwrap_or(name.len());
-                    let name=String::from_utf8_lossy(&name[..end]);
-                    if let Some(score)=crate::gpu::rank(&name,bytes) {
-                        if score>largest {best=Some(dev); largest=score;}
+                    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+                    let name = String::from_utf8_lossy(&name[..end]);
+                    if let Some(score) = crate::gpu::rank(&name, bytes) {
+                        if score > largest {
+                            best = Some(dev);
+                            largest = score;
+                        }
                     }
                 }
             }
         }
-        best.ok_or_else(|| "no matching dedicated CUDA device with compute capability 7.5 or newer".into())
+        best.ok_or_else(|| {
+            "no matching dedicated CUDA device with compute capability 7.5 or newer".into()
+        })
     }
 
     fn enter(&self, ctx: Handle) -> Result<Current<'_>, String> {
@@ -150,7 +155,13 @@ impl Drop for Current<'_> {
 }
 
 const ENTRIES: [&CStr; 7] = [
-    c"make_roots", c"unpack", c"forward", c"pointwise", c"inverse", c"reconstruct", c"fused",
+    c"make_roots",
+    c"unpack",
+    c"forward",
+    c"pointwise",
+    c"inverse",
+    c"reconstruct",
+    c"fused",
 ];
 
 pub struct Cuda {
@@ -201,14 +212,23 @@ impl Cuda {
         // SAFETY: the fixed output slices are sized for the driver, and the
         // module image and symbol names are nul-terminated static strings.
         unsafe {
-            api.check((api.name)(name.as_mut_ptr().cast(), 255, dev), "cuDeviceGetName")?;
+            api.check(
+                (api.name)(name.as_mut_ptr().cast(), 255, dev),
+                "cuDeviceGetName",
+            )?;
             let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
             state.name = format!("CUDA / {}", String::from_utf8_lossy(&name[..end]));
             let mut module = ptr::null_mut();
-            api.check((api.load_module)(&mut module, PTX.as_ptr().cast()), "cuModuleLoadData")?;
+            api.check(
+                (api.load_module)(&mut module, PTX.as_ptr().cast()),
+                "cuModuleLoadData",
+            )?;
             state.module = module;
             for (function, label) in state.kernels.iter_mut().zip(ENTRIES) {
-                api.check((api.function)(function, module, label.as_ptr()), "cuModuleGetFunction")?;
+                api.check(
+                    (api.function)(function, module, label.as_ptr()),
+                    "cuModuleGetFunction",
+                )?;
             }
             api.check((api.memory)(&mut free, &mut total), "cuMemGetInfo")?;
         }
@@ -262,42 +282,75 @@ impl Cuda {
             let roots = self.memory;
             let data = roots + 8 * self.size as u64;
             let io = data + 16 * self.size as u64;
-            api.check((api.upload)(io, x.as_ptr().cast(), size_of_val(x)), "upload A")?;
             api.check(
-                (api.upload)(io + size_of_val(x) as u64, y.as_ptr().cast(), size_of_val(y)),
+                (api.upload)(io, x.as_ptr().cast(), size_of_val(x)),
+                "upload A",
+            )?;
+            api.check(
+                (api.upload)(
+                    io + size_of_val(x) as u64,
+                    y.as_ptr().cast(),
+                    size_of_val(y),
+                ),
                 "upload B",
             )?;
-            launch(api, unpack, n, &mut [
-                arg(&io), arg(&data), arg(&(x.len() as u32)), arg(&(y.len() as u32)),
-            ])?;
+            launch(
+                api,
+                unpack,
+                n,
+                &mut [
+                    arg(&io),
+                    arg(&data),
+                    arg(&(x.len() as u32)),
+                    arg(&(y.len() as u32)),
+                ],
+            )?;
             let mut h = n / 2;
             let cutoff = if n >= TILE { TILE } else { 1 };
             while h >= cutoff {
                 let step = self.size / (2 * h);
-                launch(api, forward, n / 2, &mut [
-                    arg(&data), arg(&roots), arg(&(h as u32)), arg(&(step as u32)),
-                ])?;
+                launch(
+                    api,
+                    forward,
+                    n / 2,
+                    &mut [
+                        arg(&data),
+                        arg(&roots),
+                        arg(&(h as u32)),
+                        arg(&(step as u32)),
+                    ],
+                )?;
                 h >>= 1;
             }
             if n >= TILE {
-                launch(api, fused, n / 2, &mut [
-                    arg(&data), arg(&io), arg(&roots), arg(&(self.size as u32)),
-                ])?;
+                launch(
+                    api,
+                    fused,
+                    n / 2,
+                    &mut [arg(&data), arg(&io), arg(&roots), arg(&(self.size as u32))],
+                )?;
             } else {
                 launch(api, pointwise, n, &mut [arg(&data), arg(&io)])?;
             }
             h = cutoff;
             while h < n {
                 let step = self.size / (2 * h);
-                launch(api, inverse, n / 2, &mut [
-                    arg(&io), arg(&roots), arg(&(h as u32)), arg(&(step as u32)),
-                ])?;
+                launch(
+                    api,
+                    inverse,
+                    n / 2,
+                    &mut [arg(&io), arg(&roots), arg(&(h as u32)), arg(&(step as u32))],
+                )?;
                 h <<= 1;
             }
             launch(api, reconstruct, n, &mut [arg(&io), arg(&(n as u32))])?;
             self.host.resize(len, 0);
             api.check(
-                (api.download)(self.host.as_mut_ptr().cast(), io, size_of_val(&self.host[..])),
+                (api.download)(
+                    self.host.as_mut_ptr().cast(),
+                    io,
+                    size_of_val(&self.host[..]),
+                ),
                 "download product",
             )?;
         }
@@ -312,14 +365,28 @@ fn arg<T>(value: &T) -> Handle {
 
 // SAFETY: caller must provide the exact argument list and launch geometry
 // for this kernel. The default stream orders all launches and transfers.
-unsafe fn launch(api: &Api, function: Handle, work: usize, args: &mut [Handle]) -> Result<(), String> {
+unsafe fn launch(
+    api: &Api,
+    function: Handle,
+    work: usize,
+    args: &mut [Handle],
+) -> Result<(), String> {
     debug_assert!(work.is_power_of_two() && work <= MAX_POINTS);
     let block = BLOCK.min(work);
     let grid = work / block;
     let code = unsafe {
         (api.launch)(
-            function, grid as u32, 1, 1, block as u32, 1, 1, 0, ptr::null_mut(),
-            args.as_mut_ptr(), ptr::null_mut(),
+            function,
+            grid as u32,
+            1,
+            1,
+            block as u32,
+            1,
+            1,
+            0,
+            ptr::null_mut(),
+            args.as_mut_ptr(),
+            ptr::null_mut(),
         )
     };
     api.check(code, "cuLaunchKernel")
@@ -352,7 +419,10 @@ mod tests {
     fn cuda_entry_points_and_optional_hardware() {
         for entry in ENTRIES {
             let name = entry.to_str().unwrap();
-            assert!(PTX.contains(&format!(".entry {name}(")), "missing CUDA kernel {name}");
+            assert!(
+                PTX.contains(&format!(".entry {name}(")),
+                "missing CUDA kernel {name}"
+            );
         }
         if std::env::var_os("PIFORGE_TEST_CUDA").is_none() {
             return;
@@ -360,7 +430,14 @@ mod tests {
         let mut driver = Cuda::open().unwrap();
         // Exercise sizes immediately below and above the shared-memory
         // boundary, nonuniform limbs, cached root tables and thread migration.
-        for (nx, ny) in [(1, 1), (32, 32), (63, 65), (65, 64), (16384, 9001), (137, 10)] {
+        for (nx, ny) in [
+            (1, 1),
+            (32, 32),
+            (63, 65),
+            (65, 64),
+            (16384, 9001),
+            (137, 10),
+        ] {
             let a = Natural::from_owned_limbs_asc(vec![u64::MAX; nx]);
             let b = Natural::from_owned_limbs_asc((1..=ny).map(|i| i * 9173).collect());
             std::thread::scope(|s| {

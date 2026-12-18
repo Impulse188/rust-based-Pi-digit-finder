@@ -1,4 +1,4 @@
-# PiForge
+# PiForge 2.0
 
 Calculate π to a chosen number of decimal places with parallel CPU workers and optional NVIDIA acceleration. PiForge uses Chudnovsky binary splitting, exact integer arithmetic and an optional second calculation with Ramanujan's formula.
 
@@ -6,12 +6,14 @@ Calculate π to a chosen number of decimal places with parallel CPU workers and 
 
 ## Run on Windows
 
-1. Sign into GitHub and open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml). Open a successful run and download **PiForge-Windows-x64** under **Artifacts**.
+1. Sign into GitHub and open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml). Open a successful run and download **PiForge-2-Windows-x64** under **Artifacts**.
 2. Extract the ZIP to a writable folder. Double-click **Start PiForge.cmd**.
-3. Enter a count such as `50000`, `250k` or `1m`. Choose **Y** for the slower check with a second formula. Press Enter for the standard checks.
+3. Enter a count such as `50000`, `250k` or `1m`. Accept the defaults for a full calculation. Choose device **1** to require the dedicated RTX 5080. Choose **Y** for the slower check with a second formula. Press Enter for the standard checks.
 4. Open the resulting text file. Entering the same count again lets you check the existing file or choose a new name.
 
 The prebuilt executable runs without installing Rust. To build from the source ZIP, install Rust as described below, extract the source, then open the same launcher. The source launcher runs the regular tests before starting the program.
+
+If the NVIDIA driver cannot start, the RTX 5080 option shows an error. A successful benchmark prints the device name and the number of products completed on the GPU.
 
 ## PowerShell examples
 
@@ -30,42 +32,52 @@ On Linux and macOS, use `./piforge` in place of `.\piforge.exe`. Run without arg
 
 The progress bar reports completed series work, weighted by the sizes of the merges. Other stages display the elapsed time and a spinner. Redirected logs show stage changes. Progress goes to standard error. `--stdout` writes the complete result to standard output. Use `-o` for a file with byte-exact formatting, especially with older PowerShell versions.
 
-## NVIDIA acceleration
+## RTX 5080 and CPU scheduling
 
-Automatic mode probes for an NVIDIA GPU on calculations of **one million places or more**. It compiles the embedded OpenCL kernels locally, checks a long carry chain and compares timed products with exact CPU results. It enables acceleration if a tested GPU product takes less than 90% of the CPU time. The threshold applies to the tested multiplication size. End-to-end results depend on the GPU, transfer costs, CPU and precision.
-
-Use an up-to-date [NVIDIA driver with OpenCL](https://developer.nvidia.com/opencl). The Windows executable loads OpenCL dynamically. No separate CUDA Toolkit, Python environment or additional GPU software is required. If the driver is missing, automatic mode stays on the CPU.
-
-To time both modes on your computer, double-click **Benchmark NVIDIA.cmd** or run `.\piforge.exe 1m --benchmark`. This runs the same Chudnovsky calculation on the CPU and then with GPU assistance. It reports the measured ratio after checking every digit and confirming at least one product ran on the GPU. The timings exclude device setup and file I/O. If the CPU wins on your system, use `--cpu`.
-
-To save both outputs and verify them with a second formula, open PowerShell in the extracted folder and run
+Double-click **Benchmark NVIDIA.cmd** or use this PowerShell command to require native CUDA on your 5080 and compare results and time with the CPU. The benchmark fails if no product reached the device. It excludes startup, calibration and disk output.
 
 ```powershell
-.\piforge.exe 1m --gpu --verify -o gpu.txt
-.\piforge.exe 1m --cpu --verify -o cpu.txt
-Get-FileHash gpu.txt,cpu.txt -Algorithm SHA256
+.\piforge.exe 1m --benchmark --cuda --gpu-name 5080
 ```
 
-Compare the elapsed times at the first arithmetic check and at completion. The file hashes should match. The console reports the device name, sample timings and count of GPU products. Use new filenames on each run.
+PiForge loads the NVIDIA driver and embedded PTX at runtime. It excludes integrated CUDA devices, prefers the RTX 5080, and uses available memory to break ties. OpenCL fallback selects only NVIDIA GPUs reporting separate device memory. The Windows build exports the Optimus high-performance preference. The console reports the chosen device, sample timings and accelerated product count.
 
-- **`--gpu`** requires an NVIDIA device that passes startup checks. It bypasses the speed threshold. Small inputs can complete with zero eligible GPU products.
-- **`--cpu`** skips device detection and calibration. **`--threads`** controls the CPU workers.
-- The GPU handles eligible large multiplications. Workers that find the device busy continue on the CPU. Roots, division, decimal conversion, the Ramanujan check and file verification use the CPU. This lets the second calculation check the GPU-assisted result.
-- A failed product check or an OpenCL error during calculation disables offload and retries the product on the CPU. A failed startup check with explicit `--gpu` returns an error.
+- **Automatic** mode probes at 100,000 places and above. It measures exact products on the CPU and GPU, checks the results, and enables acceleration when a tested GPU product takes less than 90% of CPU time. It can stay on the CPU.
+- **`--cuda --gpu-name 5080`** requires a dedicated matching NVIDIA device and the native CUDA driver. A failed device test or driver error stops output. **`--gpu`** also permits NVIDIA OpenCL fallback. **`--cpu`** skips GPU probing.
+- A 24-thread machine uses the available logical processors by default. `--threads 8` limits CPU workers. The CPU handles small, very asymmetric or oversized products, and workers continue on the CPU while a GPU dispatch is in flight. Tiny calculations can have no eligible GPU work. The square root, division, decimal conversion and second formula run on the CPU.
 
-For a dedicated integration test on an NVIDIA machine with Rust installed, run the following in the source folder.
+Use a recent NVIDIA driver. The binary requires no CUDA Toolkit. The [kernel workflow](.github/workflows/cuda.yml) rebuilds the PTX from the CUDA source with NVIDIA NVRTC and checks it with ptxas. For an actual hardware test from source, set `$env:PIFORGE_TEST_CUDA = '1'` and run `cargo test --release --bin piforge cuda::tests -- --nocapture`. CI also runs the OpenCL arithmetic through PoCL on a CPU. These checks do not measure performance on a physical NVIDIA card.
+
+## Continue or extract a range
 
 ```powershell
-$env:PIFORGE_TEST_OPENCL = 'nvidia'
-cargo test --release --bin piforge gpu::tests::opencl_end_to_end -- --nocapture
-Remove-Item Env:PIFORGE_TEST_OPENCL
+.\piforge.exe 1m --work-dir work --verify
+.\piforge.exe 100 --prefix pi-1000000.txt --resume work --verify
+.\piforge.exe 100 --start 1B --work-dir big --plan
+.\piforge.exe 100 --start 3.14T --work-dir big --plan
 ```
 
-The Linux build job exercises the kernels on a PoCL software device. It checks individual products and compares a 100,000-place calculation with the CPU-only second formula. The Windows job exercises automatic fallback on hosts without NVIDIA hardware. Neither measures performance on your GPU.
+The first command creates a decimal file and saves series state. The second reuses both and returns positions 1,000,001 through 1,000,100 in a new file. The last two commands only estimate resources. Remove `--plan` to calculate. A base-10 suffix is exact, so `3.14T` skips 3,140,000,000,000 fractional digits.
+
+| Input | What is reused |
+|---|---|
+| `--start N` | Skip N decimals in the output. The positional number counts additional places. |
+| `--prefix FILE` | Supply the high quotient and infer the offset. The residual must prove the supplied prefix correct. If both options appear, the length must match the offset. |
+| `--work-dir DIR` or `--resume DIR` | Load matching binary series state automatically, or start a fresh series if no snapshot exists. A larger target computes the missing series interval and rechecks the combined sum. |
+
+A plain digit file cannot reconstruct all the state used by binary splitting. A range requires arithmetic to the end position, including the square root. Checkpoints skip completed series work. The modular audit still covers the entire series. A supplied text prefix must be `3` or `3.` followed by uninterrupted ASCII decimal digits, with an optional LF or CRLF. The original stays untouched. Range output contains only the requested digits including any leading zeros and a final LF. Use `--verify` to check a range. `--check` accepts the full canonical output format.
+
+## SSD workspace and recovery
+
+The workspace holds a locked `.piforge-v2` subdirectory. Completed tiles are saved separately until the entire prefix passes arithmetic checks. The program validates formula, range, version, sizes and SHA-256 before using a saved state. Interrupted calculations restart from the completed tiles for the same request. Interrupted final division and conversion restart from the saved sum. Reuse the same directory and command. For a much smaller target use another directory. Keep all checkpoint files until you have verified your output.
+
+On 64-bit Windows and Linux the workspace also backs large temporary allocations with local files. The OS controls resident memory. These files are separate from persistent checkpoints. Above one billion total places PiForge defaults to `pi-work` and lowers the mapping threshold from 64 MiB to 8 MiB. Set `PIFORGE_MAP_MIB` to 1 through 1024 to change the threshold. Unsupported mapping reservations may fall back to the heap. The live byte count measures mappings, not physical writes.
+
+Use a local SSD with sufficient free space. Estimates are approximate. Full verification stores a second series state. A full drive, memory pressure or filesystem limit can interrupt a job. Start with a modest run, check actual usage and use `--plan` before scaling up. At trillion-digit offsets, storage requirements alone can exceed the capacity of a laptop by orders of magnitude.
 
 ## What the checks cover
 
-- **Every calculation** checks the series using two primes, validates the square root and division remainders, checks the decimal conversion and compares up to 1,000 decimal places with an MPFR reference. It retries with more digits if the final place is ambiguous.
+- **Every calculation** checks the series using two primes, validates the square root and division remainders, checks the decimal conversion and compares any overlap with the first 1,000 places against an MPFR reference. It retries with more digits if the final place is ambiguous.
 - **Every saved file** is read back and compared byte for byte before it gets the requested filename. Existing files are never overwritten.
 - **`--verify`** computes all the requested digits again with Ramanujan's formula. The program only emits a result if the two calculations agree.
 - **`--check`** takes the expected decimal count and an existing file. It checks the length and then compares every byte with a freshly computed Ramanujan result. A mismatch, I/O error or failed check gives a nonzero exit status. The file stays untouched.
@@ -84,7 +96,7 @@ b50ea720602439dcb8a56265b75fadfa4d0a0fbd46d9705693dde14b8a053fb0
 
 You can confirm it in PowerShell with `Get-FileHash .\pi-1000000.txt -Algorithm SHA256`.
 
-The input limit is 1,000,000,000 decimal places. That limit protects the size calculations. Practical capacity depends on RAM and CPU. Big integers and temporary products use much more memory than the text file. Start with a million and increase gradually on a 64-bit machine. Lower `--threads` to reduce concurrent temporary allocations. Out-of-memory termination is possible. There is no checkpoint or resume feature.
+The arithmetic input ceiling is 10 trillion total decimal places including offsets. CI checks up to 10 million against MPFR. Physical capacity and completion times at larger scales depend on your hardware.
 
 ## Build from source
 

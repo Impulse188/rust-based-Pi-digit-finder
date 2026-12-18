@@ -51,18 +51,26 @@ Let d be the requested places, g the guard count and w = d + g. Write K = a √D
 
 ```text
 s = floor(sqrt(D × 10^(2w)))
-y = floor(a s Q / (b T))
+y = floor(a s Q' / (b T'))
 ```
+
+For the final division only, the program may discard the same number of low binary words from Q and T. It checks the high and low parts against the original residues. Let Q′ and T′ denote the retained integers. With no shift this step is exact. Otherwise Q′ has at least ceil(3.322w / 64) + 2 limbs, giving Q′ ≥ 2^64 × 10^w. Because T ≥ Q, T′ ≥ Q′. Write the original ratio as (Q′ + u)/(T′ + v) for 0 ≤ u,v < 1. The relative change is at most 1/Q′ + 1/T′. The scaled approximation before this step is below 4 × 10^w, so shifting contributes at most 8 / 2^64 absolute error.
 
 Replacing the scaled square root by its floor adds an error of less than a/(b S_n). That is below 0.043 for Chudnovsky and 0.25 for Ramanujan. The combined error before the last floor is strictly less than one. Consequently floor(π × 10^w) belongs to {y−1, y, y+1}.
 
 Dropping g digits yields the same prefix for all three integers unless the guard digits are all zeros or all nines. PiForge checks both cases and retries with 16, 32, 64, 128 and finally 256 guard digits. Persistent ambiguity stops the calculation without publishing a result. The bound assumes correct integer arithmetic and correct implementation of the formulas.
 
+## Decimal prefix and exact continuation
+
+Given k known places, read H as the integer containing the leading 3 and those k digits. For numerator N = a s Q′ and denominator V = b T′, subtract V H 10^(w−k) from N. The residual must be nonnegative and its quotient by V must be below 10^(w−k). These inequalities identify the unique high quotient. The division audit reconstructs the complete quotient modulo both primes. The guard test applies to the last g digits of the residual quotient. The program retries an ambiguous boundary. A failed check cannot publish a result.
+
+A binary checkpoint stores the unreduced P, Q and T. Extending it means combining the stored interval [0,n) with the new interval [n,m) using the merge rule above. The original low words remain in the checkpoint for any future increase in working precision.
+
 ## Detecting computation and storage errors
 
-- A separate left-to-right recurrence checks P, Q and T modulo both 1,000,000,007 and 1,000,000,009. It derives denominator constants from the original factorial ratios.
+- A separate left-to-right recurrence checks P, Q and T modulo both 2⁶¹ − 1 and 2⁶¹ − 31. Both primes exceed the largest individual factorial factor through the input ceiling. It derives denominator constants from the original factorial ratios.
 - The program checks the exact remainder ranges for square root and division. It verifies the corresponding identities modulo both primes and checks the decimal conversion against the binary limbs.
-- The first 1,000 fractional digits, or as many as requested, must match the embedded MPFR reference.
+- Any overlap with the first 1,000 fractional digits must match the embedded MPFR reference.
 - Optional full verification compares the two formulas byte for byte. They share the big-integer library and splitting code. Modular checks can miss errors that leave both residues unchanged. Neither check rules out all software or hardware faults.
 - A new file is synchronized and read back before publication. The comparison validates every byte, including the final newline.
 
@@ -71,7 +79,7 @@ The test vectors in `reference/testsums.txt` were generated from separately roun
 
 ## Exact GPU multiplication
 
-The OpenCL path splits the two nonnegative integers into base-65,536 coefficients, four per 64-bit limb. It zero-pads the two inputs to the same power of two N, at least the sum of their lengths. This makes the cyclic convolution agree with the ordinary product coefficients. The last coefficient before carrying must be zero.
+The CUDA and OpenCL paths split the two nonnegative integers into base-65,536 coefficients, four per 64-bit limb. Each path zero-pads the two inputs to the same power of two N, at least the sum of their lengths. This makes the cyclic convolution agree with the ordinary product coefficients. The last coefficient before carrying must be zero.
 
 | Prime | Primitive root | Power-of-two factor of prime minus one |
 |---|---|---|

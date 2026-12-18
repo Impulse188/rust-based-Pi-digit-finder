@@ -14,17 +14,4 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: cargo metadata --format-version 1 > /dev/null
-      - uses: actions/upload-artifact@v6
-        with:
-          name: Rust-build-lock
-          path: Cargo.lock
-      - run: cargo fmt --all
-      - uses: actions/upload-artifact@v6
-        with:
-          name: formatted
-          path: |
-            src/*.rs
-            tests/*.rs
-            build.rs
       - run: cargo check --locked --tests

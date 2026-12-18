@@ -1,37 +1,34 @@
-PiForge 1.0 for Windows x64
+PiForge 2.0  |  Windows x64
 
-Extract all files together. Double-click Start PiForge.cmd and enter the
-number of decimal places. For example, 1m means 1,000,000 places.
-Choose Y to check all digits using a second formula. This adds time.
-The default result is pi-1000000.txt in the extracted folder for 1m.
-If the file already exists, press Enter when prompted to verify it.
+Extract all files into a writable folder and open Start PiForge.cmd.
+Try 1m for one million places. Press Enter to accept defaults. Choose device
+1 to require native CUDA on the RTX 5080. Choose Y for the additional,
+slower CPU-only Ramanujan check.
 
-You can also use PowerShell in this folder.
+Double-click Benchmark NVIDIA.cmd to test your RTX 5080, or use PowerShell
 
-  .\piforge.exe 50 --stdout --quiet
-  .\piforge.exe 1m --verify
-  .\piforge.exe 1m --check pi-1000000.txt
-  .\piforge.exe 500k --threads 4 -o sample.txt
+  .\piforge.exe 1m --benchmark --cuda --gpu-name 5080
+  .\piforge.exe 1m --cuda --gpu-name 5080 --verify --work-dir work
+  .\piforge.exe 100 --prefix pi-1000000.txt --resume work --verify
+  .\piforge.exe 100 --start 1B --work-dir big --plan
   .\piforge.exe --help
 
-The count excludes the leading 3. PiForge truncates the decimal expansion.
-Each file has one LF newline. Editing or resaving may alter the bytes.
-Keep the extracted folder writable. Large computations need extra memory.
-Progress percentages refer to series work. The other stages show elapsed time.
+The first command times CPU and CUDA-assisted computation and checks that
+the two answers match. A missing device causes an error. The driver loads
+embedded CUDA code. A separate CUDA Toolkit is unnecessary.
 
-NVIDIA acceleration
-For 1m places and above, PiForge checks for an NVIDIA OpenCL device and
-times large integer multiplication locally. Automatic mode enables the GPU
-only if a sample beats the CPU by 10%. Smaller jobs stay on the CPU.
-To request the device explicitly or to run a CPU baseline, use PowerShell.
+The second command writes pi-1000000.txt and retains a checkpoint. The
+third reads that file, reuses the checkpoint and writes only the next 100
+digits to a new file. Existing files are never overwritten. A decimal prefix
+can supply the known quotient. Only checkpoint data skips series terms.
 
-  .\piforge.exe 1m --gpu --verify -o gpu.txt
-  .\piforge.exe 1m --cpu --verify -o cpu.txt
+--start N skips N fractional digits. The next digit is at position N+1.
+The number before --start is how many NEW digits you want. Range output
+contains just those digits and LF. A supplied prefix must contain 3. and
+unbroken decimal digits, optionally ending in LF or CRLF.
 
-The GPU accelerates eligible large products. The CPU keeps working on other
-products and handles the independent verification. Install a current NVIDIA
-driver with OpenCL support. No separate CUDA Toolkit is needed.
-
-To time both modes without saving files, double-click Benchmark NVIDIA.cmd.
-The benchmark compares every digit before reporting timings and excludes
-device initialization. It requires a working NVIDIA OpenCL driver.
+Use --plan first for large targets. A short range at 3.14T still needs
+trillion-place arithmetic and enormous SSD space. The 10T input ceiling
+is not a measured capacity. Run only one calculation per workspace.
+Repeat the command with the same --work-dir to resume completed series
+tiles. Interrupted final operations restart from the saved series.

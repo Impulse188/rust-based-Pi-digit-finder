@@ -53,7 +53,11 @@ impl Header {
         raw[12..16].copy_from_slice(&tag(f).to_le_bytes());
         raw[16..24].copy_from_slice(&lo.to_le_bytes());
         raw[24..32].copy_from_slice(&hi.to_le_bytes());
-        for (i, (field, count)) in raw[32..].chunks_exact_mut(WORD_BYTES).zip(words).enumerate() {
+        for (i, (field, count)) in raw[32..]
+            .chunks_exact_mut(WORD_BYTES)
+            .zip(words)
+            .enumerate()
+        {
             if count == 0
                 || count > (isize::MAX as usize) / WORD_BYTES
                 || count as u128 > max_words + if i == 2 { 2 } else { 0 }
@@ -64,14 +68,21 @@ impl Header {
             size += WORD_BYTES as u128 * count as u128;
         }
         let bytes = u64::try_from(size).map_err(|_| "snapshot size overflow")?;
-        Ok(Self { raw, lo, hi, words, bytes })
+        Ok(Self {
+            raw,
+            lo,
+            hi,
+            words,
+            bytes,
+        })
     }
 
     fn read(file: &mut File, f: Formula) -> Result<Self, String> {
         let mut raw = [0u8; HEADER];
         let mut digest_bytes = [0u8; HASH_BYTES];
         file.read_exact(&mut raw).map_err(|e| e.to_string())?;
-        file.read_exact(&mut digest_bytes).map_err(|e| e.to_string())?;
+        file.read_exact(&mut digest_bytes)
+            .map_err(|e| e.to_string())?;
         if &raw[..8] != MAGIC || raw[8..12] != VERSION.to_le_bytes() {
             return Err("unrecognized checkpoint format or version".into());
         }
@@ -97,7 +108,10 @@ impl Header {
 }
 
 fn open(path: &Path, f: Formula) -> Result<(File, Header), String> {
-    if !fs::symlink_metadata(path).map_err(|e| e.to_string())?.is_file() {
+    if !fs::symlink_metadata(path)
+        .map_err(|e| e.to_string())?
+        .is_file()
+    {
         return Err("expected a regular checkpoint file".into());
     }
     let mut file = File::open(path).map_err(|e| e.to_string())?;
@@ -219,13 +233,17 @@ fn save_checked(
         }
         let limbs = [&sum.p, &sum.q, &sum.t].map(|x| x.as_limbs_asc());
         let header = Header::new(f, lo, hi, limbs.map(|xs| xs.len()))?;
-        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let dir = path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         let mut tmp = NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
         let file = tmp.as_file_mut();
         let mut hash = Sha256::new();
         hash.update(header.raw);
         file.write_all(&header.raw).map_err(|e| e.to_string())?;
-        file.write_all(&digest(&header.raw)).map_err(|e| e.to_string())?;
+        file.write_all(&digest(&header.raw))
+            .map_err(|e| e.to_string())?;
         let mut buf = vec![0u8; CHUNK];
         for xs in limbs {
             for chunk in xs.chunks(CHUNK / WORD_BYTES) {
@@ -237,7 +255,8 @@ fn save_checked(
                 file.write_all(bytes).map_err(|e| e.to_string())?;
             }
         }
-        file.write_all(&hash.finalize()).map_err(|e| e.to_string())?;
+        file.write_all(&hash.finalize())
+            .map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         if file.metadata().map_err(|e| e.to_string())?.len() != header.bytes {
             return Err("temporary checkpoint length mismatch".into());
@@ -251,7 +270,9 @@ fn save_checked(
             tmp.persist_noclobber(path).map_err(|e| e.to_string())?;
         }
         #[cfg(unix)]
-        File::open(dir).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
+        File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| e.to_string())?;
         Ok(())
     };
     write().map_err(|e| format!("cannot save checkpoint {}: {e}", path.display()))
@@ -298,7 +319,15 @@ mod tests {
         let path = dir.path().join("series.bin");
         save(&path, Chudnovsky, 1, &sample()).unwrap();
         let good = fs::read(&path).unwrap();
-        for pos in [0, 8, 16, 24, HEADER, HEADER + HASH_BYTES + 16, good.len() - 1] {
+        for pos in [
+            0,
+            8,
+            16,
+            24,
+            HEADER,
+            HEADER + HASH_BYTES + 16,
+            good.len() - 1,
+        ] {
             let mut bad = good.clone();
             bad[pos] ^= 0x40;
             fs::write(&path, bad).unwrap();

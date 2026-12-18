@@ -110,23 +110,36 @@ fn malformed_input_fails_before_creating_a_file() {
 
 #[test]
 fn offsets_with_and_without_prerecorded_digits() {
-    let dir=tempfile::tempdir().unwrap();
-    let prefix=dir.path().join("prefix.txt");
-    let known=include_str!("../reference/pi-1000.txt");
-    for start in [1,4,14,31,41,509,969] {
-        let pos=start+2;
-        fs::write(&prefix,format!("{}\r\n",&known[..pos])).unwrap();
-        for with_prefix in [true,false] {
-            let mut cmd=pi();
-            cmd.args(["30","--start",&start.to_string(),"--verify","--stdout","--cpu"]);
-            if with_prefix {cmd.arg("--prefix").arg(&prefix);}
-            let result=success(cmd.output().unwrap());
-            assert_eq!(result,format!("{}\n",&known[pos..pos+30]).as_bytes());
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("prefix.txt");
+    let known = include_str!("../reference/pi-1000.txt");
+    for start in [1, 4, 14, 31, 41, 509, 969] {
+        let pos = start + 2;
+        fs::write(&prefix, format!("{}\r\n", &known[..pos])).unwrap();
+        for with_prefix in [true, false] {
+            let mut cmd = pi();
+            cmd.args([
+                "30",
+                "--start",
+                &start.to_string(),
+                "--verify",
+                "--stdout",
+                "--cpu",
+            ]);
+            if with_prefix {
+                cmd.arg("--prefix").arg(&prefix);
+            }
+            let result = success(cmd.output().unwrap());
+            assert_eq!(result, format!("{}\n", &known[pos..pos + 30]).as_bytes());
         }
     }
-    for bad in ["3.14158","3.14160","3.14!59"]{
-        fs::write(&prefix,bad).unwrap();
-        let r=pi().args(["15","--stdout","--prefix"]).arg(&prefix).output().unwrap();
+    for bad in ["3.14158", "3.14160", "3.14!59"] {
+        fs::write(&prefix, bad).unwrap();
+        let r = pi()
+            .args(["15", "--stdout", "--prefix"])
+            .arg(&prefix)
+            .output()
+            .unwrap();
         assert!(!r.status.success());
         assert!(r.stdout.is_empty());
     }
@@ -134,29 +147,42 @@ fn offsets_with_and_without_prerecorded_digits() {
 
 #[test]
 fn restart_extend_and_detect_damaged_state() {
-    let dir=tempfile::tempdir().unwrap();
-    let invoke=|n:&str|pi().args([n,"--cpu","--stdout","--work-dir"]).arg(dir.path())
-        .env("PIFORGE_MAP_MIB","1").output().unwrap();
-    let a=success(invoke("10k"));
-    let b=invoke("200k");
+    let dir = tempfile::tempdir().unwrap();
+    let invoke = |n: &str| {
+        pi().args([n, "--cpu", "--stdout", "--work-dir"])
+            .arg(dir.path())
+            .env("PIFORGE_MAP_MIB", "1")
+            .output()
+            .unwrap()
+    };
+    let a = success(invoke("10k"));
+    let b = invoke("200k");
     assert!(String::from_utf8_lossy(&b.stderr).contains("Reusing"));
-    let data=success(b);
-    assert_eq!(&a[..10_002],&data[..10_002]);
-    assert_eq!(success(invoke("200k")),data);
-    let state=dir.path().join(".piforge-v2/Chudnovsky.pfc");
-    let mut bytes=fs::read(&state).unwrap();
-    bytes[100]^=1;
-    fs::write(state,bytes).unwrap();
-    let bad=invoke("200k");
+    let data = success(b);
+    assert_eq!(&a[..10_002], &data[..10_002]);
+    assert_eq!(success(invoke("200k")), data);
+    let state = dir.path().join(".piforge-v2/Chudnovsky.pfc");
+    let mut bytes = fs::read(&state).unwrap();
+    bytes[100] ^= 1;
+    fs::write(state, bytes).unwrap();
+    let bad = invoke("200k");
     assert!(!bad.status.success());
     assert!(bad.stdout.is_empty());
 }
 
 #[test]
 fn no_gpu_substitution_and_no_giant_plan_allocation() {
-    let r=pi().args(["100","--start","3.14T","--plan"]).output().unwrap();
-    assert!(String::from_utf8(success(r)).unwrap().contains("3140000000100"));
-    let r=pi().args(["1m","--cuda","--gpu-name","no-such-device","--stdout"]).output().unwrap();
+    let r = pi()
+        .args(["100", "--start", "3.14T", "--plan"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8(success(r))
+        .unwrap()
+        .contains("3140000000100"));
+    let r = pi()
+        .args(["1m", "--cuda", "--gpu-name", "no-such-device", "--stdout"])
+        .output()
+        .unwrap();
     assert!(!r.status.success());
     assert!(r.stdout.is_empty());
 }

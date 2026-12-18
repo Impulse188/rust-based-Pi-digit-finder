@@ -1,3 +1,6 @@
 /target/
 /pi-*.txt
 *.partial
+
+.piforge-v2/
+/pi-work/
