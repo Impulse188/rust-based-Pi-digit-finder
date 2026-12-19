@@ -99,6 +99,18 @@ The benchmark compares the two results and fails if no product reached the devic
 - A 24-thread machine uses the available logical processors by default. `--threads 8` limits CPU workers. CPU work includes small products, audits, the final formatting of decimal blocks and the independent Ramanujan check. In explicit GPU mode the final numerator product runs on the GPU even for tiny jobs if it fits.
 - When acceleration is enabled, jobs from about 100,000 places that fit the device transform limit can use GPU products for the square root, division and parallel decimal conversion. The program checks exact remainders. If the requested precision exceeds the device capacity for these stages, PiForge retains the CPU algorithms for them and continues to offload eligible series products.
 
+### Measure 100 million places
+
+Double-click **Benchmark 100M.cmd** in the extracted Windows folder. With a compatible NVIDIA card, it runs two full calculations in RAM, first on CPU and then on CPU with CUDA, and checks that all digits match. On a system without a listed CUDA device, it checks a single CPU run. No digit file is saved. To pick one specific card, run `piforge.exe 100m --benchmark --gpu-device cuda:0` with its listed ID.
+
+For repeatable laptop results, connect AC power, use the same power mode and close other heavy workloads. Run the benchmark three times and compare median times. The benchmark includes conversion to decimal and built-in arithmetic checks. It excludes GPU calibration, program startup, a second independent formula and file output. Use a fresh session with zero skipped digits when comparing with the desktop app. A continuation at 100M plus an additional 100M is a 200M-precision calculation.
+
+### What changed in 4.0
+
+PiForge removes predictable exact factors before multiplying, keeps powers of two as shifts and overlaps the square root with independent series work. CPU workers also share the modular checks. Decimal conversion uses a parallel scaled remainder tree with a shared reciprocal at the top. The GPU now returns packed limbs and carry flags, which reduces the return payload by about 72% for large products. Timing and verification cover the full calculation. Actual speed depends on the workload and the hardware.
+
+For background, see y-cruncher’s articles on [large multiplication](https://www.numberworld.org/y-cruncher/internals/multiplication.html), [binary splitting](https://www.numberworld.org/y-cruncher/internals/binary-splitting.html) and [radix conversion](https://www.numberworld.org/y-cruncher/internals/radix-conversion.html). PiForge implements its own algorithms in Rust, using optional GMP routines for x64 CPU arithmetic. See [the arithmetic notes](MATH.md) for the checks and error bounds.
+
 ### Check GPU activity
 
 Read the device name and the `products completed on` total. Each stage displays its own product count and CUDA event time when work reaches CUDA. These counts exclude startup tests. CUDA events measure elapsed time on the compute stream between the start of unpacking and the end of result packing. They exclude the input and output transfers and the CPU carry checks. They can include scheduling gaps. The timing is in milliseconds, separate from overall elapsed time and device-wide utilization.
@@ -179,6 +191,12 @@ The Rust executable is in `target/release/`. On 64-bit Windows, build the deskto
 & ".\target\release\PiForge Desktop.exe"
 ```
 
+### Optional native CPU arithmetic
+
+A plain Windows Cargo build works without GMP. To match the packaged performance, place the supplied `libgmp-10.dll` in `target/release/` and beside the unit test binary shown by `cargo test --release --locked --no-run`. Cargo can use a separate build folder for each test executable. The [native build script](native/windows-gmp.sh) builds the replacement DLL from an unmodified, hash-checked source archive with runtime CPU selection. Run `bash native/windows-gmp.sh` on x64 Linux with the packages listed in the script. The result is in `native-out/`. The distribution includes the build script, original source, copyright notices and license texts under `GMP/`. The GNU MP library is dynamically linked and may be replaced with an ABI-compatible version.
+
+On x64 Linux the engine looks for `libgmp.so.10`. Set `PIFORGE_PORTABLE=1` to exercise the portable path. For calculations at or above 100,000 places, the command-line log identifies the active arithmetic backend.
+
 For the full suite including the million-place comparison, run
 
 ```sh
@@ -187,8 +205,10 @@ cargo test --release -- --include-ignored
 
 For a build tuned to the CPU of the machine where it will run, set `RUSTFLAGS` to `-C target-cpu=native` before building. Leave it unset when moving the executable between machines.
 
-The tests include reference digests at 15 precisions, forced arithmetic errors, ambiguous guard digits, agreement across worker counts, changed digits, file length errors and overwrite protection. The Windows workflow also runs the optimized executable, checks the million-place file against the reference SHA-256 and verifies that file with the second formula.
+The tests include π reference digests at 15 precisions, forced arithmetic errors, ambiguous guard digits, agreement across worker counts, changed digits, file length errors and overwrite protection. The Windows workflow also runs the optimized executable, checks the million-place file against the reference SHA-256 and verifies that file with the second formula.
 
+
+The new constants have 18 additional MPFR vectors from zero through one million places, including values on either side of the parallel conversion threshold. Regenerate them on x64 Linux with `python3 reference/constants.py`.
 
 An additional Windows test checks the GPU-assisted algorithms at ten million digits with CPU multiplication standing in for hardware. The Linux job checks a ten-million-place CPU result against the MPFR SHA-256 `000ef6ea6a6996252017f7a7698d386bfb5fe9539493c7667cc99a6d6e96b6f1`. To regenerate that value with the same directed-rounding method, run this command in the `reference` directory on 64-bit Linux with libmpfr.so.6 installed.
 

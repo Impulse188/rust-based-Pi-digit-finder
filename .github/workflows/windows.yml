@@ -54,7 +54,17 @@ jobs:
         if: steps.engine.outputs.cache-hit != 'true'
         env:
           PIFORGE_REQUIRE_GMP: "1"
-        run: cargo test --locked --release -- --include-ignored
+        shell: pwsh
+        run: |
+          cargo test --locked --release --no-run
+          if ($LASTEXITCODE) { throw "Test compilation failed" }
+          # Cargo can place harnesses in per-target build subdirectories.
+          Get-ChildItem target/release -Filter 'piforge*.exe' -Recurse -File | ForEach-Object {
+            Write-Host "Staging GMP in $($_.DirectoryName)"
+            Copy-Item native-out/libgmp-10.dll -Destination $_.DirectoryName -Force
+          }
+          cargo test --locked --release -- --include-ignored
+          if ($LASTEXITCODE) { throw "Rust tests failed" }
       - name: Build optimized Windows executable
         if: steps.engine.outputs.cache-hit != 'true'
         run: cargo build --release --locked
@@ -73,7 +83,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          .\target\release\piforge.exe 1m --verify
+          $trace = & .\target\release\piforge.exe 1m --verify 2>&1
+          $trace | ForEach-Object { Write-Host $_ }
+          if ("$trace" -notmatch "CPU arithmetic: GMP x64") { throw "Packaged worker did not activate GMP" }
           if ($LASTEXITCODE -ne 0) { throw "Calculation failed" }
           $digest = (Get-FileHash -Algorithm SHA256 pi-1000000.txt).Hash
           Write-Host "Million-place SHA-256 $digest"

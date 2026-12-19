@@ -184,7 +184,7 @@ Let A = 10^w, F = 10005 and n be the bit length of A plus 64. Approximate 2^n / 
 floor(v (3 × 2^(2m) − F v²) / 2^(3m + 1 − n)).
 ```
 
-At small precision use the integer square root of floor(2^(2m) / F). Multiplying the resulting inverse root by A F and shifting right by n proposes s. Evaluate r = F A² − s² and allow one increment of s with the corresponding subtraction of 2s + 1 from r. The result must satisfy 0 ≤ r ≤ 2s. The root audit then independently checks the identity in both residue fields.
+At small precision use the integer square root of floor(2^(2m) / F). Multiplying the resulting inverse root by A F and shifting right by n proposes s. In the implementation, the product uses 5^w and the shift is n − w, cancelling 2^w exactly. The radicand is reconstructed by shifting F × (5^w)² left by 2w bits. Evaluate r = F A² − s² and allow one increment of s with the corresponding subtraction of 2s + 1 from r. The result must satisfy 0 ≤ r ≤ 2s. The root audit then independently checks the identity in both residue fields.
 
 ### Division
 
