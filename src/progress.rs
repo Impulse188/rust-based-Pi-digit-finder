@@ -110,7 +110,8 @@ impl Progress {
             "Scale, divide and verify" => "divide",
             "Convert and certify digits" => "decimal",
             "Write and read back every byte" => "write",
-            _ if label.starts_with("Chudnovsky") || label.starts_with("Ramanujan") => "series",
+            _ if label.starts_with("Chudnovsky") || label.starts_with("Ramanujan")
+                || label.starts_with("Euler factorial") || label.starts_with("Logarithm") => "series",
             _ => "other",
         };
         self.event(code, "begin", 0, total);

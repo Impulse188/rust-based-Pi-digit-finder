@@ -1,15 +1,25 @@
-# PiForge Desktop 3.4
+# PiForge Desktop 4.0
 
-Calculate π to a chosen number of decimal places with parallel CPU workers and optional CUDA or OpenCL acceleration. PiForge uses Chudnovsky binary splitting, exact integer arithmetic and an optional second calculation with Ramanujan's formula.
-
-**Try 1m** for a million decimal places. The leading 3 doesn't count. The program truncates the expansion, so three places give `3.141`.
+Calculate π, Euler’s number e, or the natural logarithm of 2 or 10. The Rust engine uses parallel CPU workers for every constant and can offload large π multiplications to a dedicated GPU. Digits are truncated. Three decimal places of π give `3.141`.
 
 ## Run on Windows
 
-1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-3.4-Windows-x64** under **Artifacts**.
-2. Extract all files and open **PiForge Desktop.exe**. Keep **piforge.exe** beside it. The Windows app launches the Rust engine in the background.
-3. Choose **Digits per batch**. For example, enter `10M` to calculate ten million decimal places. Leave **Start after** at zero for a new expansion, enter a position like `1B`, or choose **Use file** for a decimal prefix. The latter checks the supplied digits in the first batch. A text file alone cannot skip series work.
-4. Under **Compute device**, choose **Auto**, a detected GPU or **CPU only**. Select **Extra verification** to check each batch using a second formula. Choose the parent folder under **Save location** and click **Start calculation**.
+1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-4.0-Windows-x64** under **Artifacts**.
+2. Extract the entire ZIP and open **PiForge Desktop.exe**. Keep **piforge.exe** and **libgmp-10.dll** beside it.
+3. Select the constant in the title bar. Enter **Digits per batch**, such as `10M`. Leave **Start after** at zero, or enter a count of decimal places to skip.
+4. For π, choose **Auto**, a detected GPU or **CPU only**. **Use file** checks a decimal prefix during the first batch. **Extra verification** repeats the calculation with Ramanujan’s formula.
+5. Choose a parent folder under **Save location** and click **Start calculation**.
+
+| Constant | CLI value | Maximum end position, including skipped places | Compute options |
+|---|---|---|---|
+| π | `pi` (default) | 10T | CPU or CPU with CUDA or OpenCL |
+| Euler’s number | `e` | 100M | CPU in RAM |
+| Natural logarithm of 2 | `ln2` | 100M | CPU in RAM |
+| Natural logarithm of 10 | `ln10` | 100M | CPU in RAM |
+
+**Fast RAM mode** is on by default for new sessions. It saves verified digit files and skips intermediate disk checkpoints. For π, turn it off before starting to reuse series work across batches. PiForge automatically uses disk checkpoints beyond 1B places of π. The end-position limits are software ceilings. Available memory and disk can constrain a run much sooner.
+
+The optional **GMP 6.3.0** DLL accelerates CPU arithmetic. If it is absent, PiForge falls back to portable Rust arithmetic. The Windows ZIP includes the original GMP source archive, build script, credits and GPL and LGPL license texts in the `GMP` folder.
 
 ### Read progress
 
@@ -33,7 +43,7 @@ Start with any batch size within your limits. Turn on **Adaptive sizing** to fil
 
 PiForge multiplies the last checked batch size by the growth threshold divided by the elapsed seconds, rounding down to whole digits. Growth is limited to 2×. For example, a 10M batch taking 20 seconds suggests 20M, and a 10M batch taking 48 seconds suggests 12.5M. At 60 seconds or more, or when timing data is missing, it holds the size steady. The threshold controls growth and cannot guarantee a completion time.
 
-Automatic suggestions also respect the 10T position limit and estimated free workspace for the entire next precision and output file. The estimate uses 36 bytes per place, or 60 with extra verification. Actual usage can vary. If there is too little space, automatic continuation pauses. The current batch and its checked files remain intact.
+Suggestions respect the selected constant’s end-position limit and estimated free disk space. RAM batches need disk space for the output. Checkpoint batches also allow for scratch space and saved arithmetic. The desktop estimates 36 bytes per place, or 60 with extra verification, and warns if the estimated RAM exceeds available memory. Actual usage can vary.
 
 An applied manual size within the limits overrides the next suggestion once. Growth then uses that batch’s measured time. On reopening, both switches start off and the limits return to their defaults. Enable adaptive sizing to use the last recorded time.
 
@@ -41,17 +51,20 @@ An applied manual size within the limits overrides the next suggestion once. Gro
 
 - Edit **Next batch size** and click **Next batch**. The value is the number of additional decimal places. After saving 10M, entering 25M computes places 10,000,001 through 35,000,000. The current graph always represents its own batch.
 - Turn on **Continue automatically** to repeat the selected size or use adaptive suggestions. While running, type a new count and click **Apply** or press **Enter**. A preset queues its value immediately. The change takes effect at the next batch boundary. If an edit is still pending when PiForge is ready to continue, it pauses so you can finish typing. Switch off automatic continuation to finish the active batch and stop. **Stop now** cancels unfinished work after confirmation.
-- Each session has its own folder. Files are named by inclusive decimal positions. Starting at zero with a size of 10M produces digits 1–10,000,000 followed by 10,000,001–20,000,000. Only a file starting at position one includes the leading 3 and point. Every file ends with LF. Existing outputs are never overwritten.
-- Use **Open folder** to find the results. To resume after closing the app, use **Open session** and select `session.piforge`. PiForge validates SHA-256 checksums, lengths and file order before continuing. Retain the complete folder including `checks` and `.piforge-v2`. PiForge accepts previous fixed-size sessions and uses the last completed batch size as the default when you reopen. Keep using version 3.2 or later after changing sizes. Choose **New session** to change the starting point or verification mode.
-- Each batch reuses completed series checkpoints. Some calculations still scale with the full end position, so later batches may take longer. Workspace estimates exclude previous output files and are approximate. If the initial prefix file was selected but the first batch was interrupted, reopening uses the stored offset and arithmetic checkpoints. Select the prefix again in a new session if you need to verify that particular file.
+- Each session has its own folder. Files are named by constant and inclusive decimal positions. Starting at zero with a size of 10M produces digits 1–10,000,000 followed by 10,000,001–20,000,000. Only a file starting at position one includes the integer part and decimal point. Every file ends with LF. Existing outputs are never overwritten.
+- Use **Open folder** to find the results. To resume after closing the app, use **Open session** and select `session.piforge`. PiForge validates SHA-256 checksums, lengths and file order before continuing. Keep the entire folder, including `checks` and any `.piforge-v2` directory. Version 4 opens version 3 sessions as π calculations with checkpoints. Reopening restores the last saved size. Use **New session** to change the constant, starting point, RAM mode or extra verification.
+- RAM runs recalculate to the full end position. Checkpoint runs reuse completed series work, but final arithmetic still scales with the end position. Later batches can take longer. Workspace estimates exclude previous output files and are approximate. If the initial prefix file was selected but the first batch was interrupted, reopening uses the stored offset and any available checkpoints. Select the prefix again in a new session if you need to verify that particular file.
 
 ## PowerShell examples
 
-Run these in the extracted binary folder.
+Run these in the extracted binary folder. Use `--constant pi`, `--constant e`, `--constant ln2` or `--constant ln10`. The three additional constants support `--start` for a range. File prefixes, checkpoints, GPU selection and the second-formula checks apply only to π.
 
 | Goal | Command |
 |---|---|
-| Show 50 decimal places | `.\piforge.exe 50 --stdout --quiet` |
+| Show 50 places of e | `.\piforge.exe 50 --constant e --stdout --quiet` |
+| Save 1M places of ln(2) | `.\piforge.exe 1m --constant ln2 -o log-two.txt` |
+| Show places 101–120 of ln(10) | `.\piforge.exe 20 --constant ln10 --start 100 --stdout --quiet` |
+| Show 50 places of π | `.\piforge.exe 50 --stdout --quiet` |
 | Save a million places | `.\piforge.exe 1m` |
 | Compare both formulas before saving | `.\piforge.exe 1m --verify -o checked.txt` |
 | Check every byte of an existing result | `.\piforge.exe 1m --check checked.txt` |
@@ -62,7 +75,7 @@ On Linux and macOS, use `./piforge` in place of `.\piforge.exe`. Run without arg
 
 The progress bar reports completed series work, weighted by the sizes of the merges. Other stages display the elapsed time and a spinner. Redirected logs show stage changes. Progress goes to standard error. `--stdout` writes the complete result to standard output. Use `-o` for a file with byte-exact formatting, especially with older PowerShell versions.
 
-## Choosing a GPU
+## Choosing a GPU for π
 
 Open **Compute device** to see the graphics cards detected by the Rust engine. Each entry shows the driver’s model name, backend, device number and reported memory. Use **Refresh** after a hardware or driver change. A single NVIDIA card can have both CUDA and OpenCL entries. PiForge uses one GPU per run alongside CPU workers.
 
@@ -81,14 +94,14 @@ Run these PowerShell commands from the extracted folder. The first lists devices
 .\piforge.exe 10m --benchmark --gpu-device opencl:0
 ```
 
-The benchmark compares the two results and fails if no product reached the device. It excludes startup, calibration and disk output. Use `--cuda` to require native CUDA, `--gpu` to allow either backend, `--gpu-name TEXT` to require a matching model, or `--cpu` to skip GPU probing. A manually selected GPU queues eligible multiplications. Auto can keep busy workers multiplying on the CPU.
+The benchmark compares the two results and fails if no product reached the device. It excludes startup, calibration and disk output. Use `--cuda` to require native CUDA, `--gpu` to allow either backend, `--gpu-name TEXT` to require a matching model, or `--cpu` to skip GPU probing. Both automatic and manual GPU selection use a queue sized from calibration timings. When the queue fills, other CPU workers keep multiplying. CUDA and OpenCL pack product words and carry flags on the device to reduce transfer size. The GPU can start another product while the CPU resolves carries and checks the previous result.
 
 - A 24-thread machine uses the available logical processors by default. `--threads 8` limits CPU workers. CPU work includes small products, audits, the final formatting of decimal blocks and the independent Ramanujan check. In explicit GPU mode the final numerator product runs on the GPU even for tiny jobs if it fits.
 - When acceleration is enabled, jobs from about 100,000 places that fit the device transform limit can use GPU products for the square root, division and parallel decimal conversion. The program checks exact remainders. If the requested precision exceeds the device capacity for these stages, PiForge retains the CPU algorithms for them and continues to offload eligible series products.
 
 ### Check GPU activity
 
-Read the device name and the `products completed on` total. Each stage displays its own product count and CUDA event time when work reaches CUDA. These counts exclude startup tests. CUDA events measure elapsed time on the compute stream between the start of unpacking and the end of reconstruction. They exclude the input and output transfers and the CPU carry checks. They can include scheduling gaps. The timing is in milliseconds, separate from overall elapsed time and device-wide utilization.
+Read the device name and the `products completed on` total. Each stage displays its own product count and CUDA event time when work reaches CUDA. These counts exclude startup tests. CUDA events measure elapsed time on the compute stream between the start of unpacking and the end of result packing. They exclude the input and output transfers and the CPU carry checks. They can include scheduling gaps. The timing is in milliseconds, separate from overall elapsed time and device-wide utilization.
 
 In Windows Task Manager, open **Performance**, select your dedicated GPU, and click a graph title to choose **CUDA** or **Compute** if available. Windows can display other GPU engines by default. On NVIDIA systems, you can also run `nvidia-smi -lms 250` in a separate terminal and press Ctrl+C to stop it. Brief bursts can be hard to see on a sampled graph. An integrated graphics graph can show unrelated activity.
 
@@ -96,7 +109,7 @@ See [Microsoft's Task Manager guide](https://devblogs.microsoft.com/directx/gpus
 
 For CUDA, use a recent NVIDIA driver. The binary requires no CUDA Toolkit. The [kernel workflow](.github/workflows/cuda.yml) rebuilds the PTX from the CUDA source with NVIDIA NVRTC and checks it with ptxas. For an actual hardware test from source, set `$env:PIFORGE_TEST_CUDA = '1'` and run `cargo test --release --bin piforge cuda::tests -- --nocapture`. CI also runs the OpenCL arithmetic through PoCL on a CPU. These checks do not measure performance on a physical NVIDIA card.
 
-## Continue or extract a range
+## Continue π or extract a range
 
 ```powershell
 .\piforge.exe 1m --work-dir work --verify
@@ -115,7 +128,7 @@ The first command creates a decimal file and saves series state. The second reus
 
 A plain digit file cannot reconstruct all the state used by binary splitting. A range requires arithmetic to the end position, including the square root. Checkpoints skip completed series work. The modular audit still covers the entire series. A supplied text prefix must be `3` or `3.` followed by uninterrupted ASCII decimal digits, with an optional LF or CRLF. The original stays untouched. Range output contains only the requested digits including any leading zeros and a final LF. Use `--verify` to check a range. `--check` accepts the full canonical output format.
 
-## SSD workspace and recovery
+## SSD workspace and recovery for π
 
 The workspace holds a locked `.piforge-v2` subdirectory. Completed tiles are saved separately until the entire prefix passes arithmetic checks. The program validates formula, range, version, sizes and SHA-256 before using a saved state. Interrupted calculations restart from the completed tiles for the same request. Interrupted final division and conversion restart from the saved sum. Reuse the same directory and command. For a much smaller target use another directory. Keep all checkpoint files until you have verified your output.
 
@@ -125,7 +138,8 @@ Use a local SSD with sufficient free space. Estimates are approximate. Full veri
 
 ## What the checks cover
 
-- **Every calculation** checks the series using two primes, validates the square root and division remainders, checks the decimal conversion and compares any overlap with the first 1,000 places against an MPFR reference. It retries with more digits if the final place is ambiguous.
+- **π** uses Chudnovsky binary splitting, checks the series using two primes, validates the square root and division remainders, checks the decimal conversion and compares any overlap with the first 1,000 places against an MPFR reference. It retries with more digits if the final place is ambiguous.
+- **e** uses a factorial series. **ln(2)** and **ln(10)** combine four rapidly converging inverse hyperbolic tangent series. Each calculation checks the series and division using modular arithmetic, validates conversion, compares up to 100 decimal places with known digits and retries with more guard digits near a rounding boundary.
 - **Every saved file** is read back and compared byte for byte before it gets the requested filename. Existing files are never overwritten.
 - **`--verify`** computes all the requested digits again with Ramanujan's formula. The program only emits a result if the two calculations agree.
 - **`--check`** takes the expected decimal count and an existing file. It checks the length and then compares every byte with a freshly computed Ramanujan result. A mismatch, I/O error or failed check gives a nonzero exit status. The file stays untouched.
@@ -134,7 +148,7 @@ See [MATH.md](MATH.md) for the error bound and limitations of the checks.
 
 ## Output and resources
 
-The default filename is `pi-<count>.txt` in the current working directory. The file contains ASCII `3.`, the requested digits and a single LF. Zero places produce `3` and LF. Extra whitespace, a byte-order mark or CRLF will fail a strict file check.
+For π the default filename is `pi-<count>.txt` in the current working directory. The file contains ASCII `3.`, the requested digits and a single LF. Zero places produce `3` and LF. Extra whitespace, a byte-order mark or CRLF will fail a strict file check.
 
 One million places occupy 1,000,003 bytes. The reference SHA-256 for that exact file is
 
@@ -144,7 +158,7 @@ b50ea720602439dcb8a56265b75fadfa4d0a0fbd46d9705693dde14b8a053fb0
 
 You can confirm it in PowerShell with `Get-FileHash .\pi-1000000.txt -Algorithm SHA256`.
 
-The arithmetic input ceiling is 10 trillion total decimal places including offsets. CI checks up to 10 million against MPFR. Physical capacity and completion times at larger scales depend on your hardware.
+The π input ceiling is 10 trillion total decimal places including offsets. CI checks up to 10 million against MPFR. Physical capacity and completion times at larger scales depend on your hardware.
 
 ## Build from source
 

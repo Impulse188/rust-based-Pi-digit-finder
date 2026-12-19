@@ -1,4 +1,4 @@
-name: PiForge 3.4 Windows
+name: PiForge 4.0 Windows
 on:
   workflow_dispatch:
   push:
@@ -18,19 +18,32 @@ permissions:
   contents: read
 
 jobs:
+  arithmetic:
+    uses: ./.github/workflows/gmp.yml
   windows:
+    needs: arithmetic
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: gmp-x64
+          path: native-out
+      - name: Stage GMP beside the worker and test executables
+        shell: pwsh
+        run: |
+          New-Item -Force -Type Directory target/release/deps
+          Copy-Item native-out/libgmp-10.dll target/release/
+          Copy-Item native-out/libgmp-10.dll target/release/deps/
       - name: Restore checked engine for desktop-only changes
         id: engine
         uses: actions/cache@v4
         with:
           path: target/release/piforge.exe
-          key: windows-release-v3-${{ hashFiles('src/**', 'Cargo.*', 'reference/**', 'build.rs', 'tests/**') }}
+          key: windows-release-v4-${{ hashFiles('src/**', 'Cargo.*', 'reference/**', 'build.rs', 'tests/**') }}
       - name: Select stable Rust
         shell: pwsh
         run: |
@@ -39,6 +52,8 @@ jobs:
           cargo -V
       - name: Test both formulas and the ten-million-place conversion
         if: steps.engine.outputs.cache-hit != 'true'
+        env:
+          PIFORGE_REQUIRE_GMP: "1"
         run: cargo test --locked --release -- --include-ignored
       - name: Build optimized Windows executable
         if: steps.engine.outputs.cache-hit != 'true'
@@ -66,12 +81,14 @@ jobs:
           .\target\release\piforge.exe 1m --check pi-1000000.txt
           if ($LASTEXITCODE -ne 0) { throw "File check failed" }
           New-Item -ItemType Directory -Path dist
-          Copy-Item -Path "target/release/PiForge Desktop.exe","target/release/piforge.exe","QuickStart.txt" -Destination dist
+          Copy-Item -Path "target/release/PiForge Desktop.exe","target/release/piforge.exe","QuickStart.txt","Benchmark 100M.cmd" -Destination dist
+          Copy-Item -Recurse native-out/* dist/
+          (Get-FileHash -Algorithm SHA256 dist/libgmp-10.dll).Hash
           (Get-FileHash -Algorithm SHA256 dist/piforge.exe).Hash
           (Get-FileHash -Algorithm SHA256 "dist/PiForge Desktop.exe").Hash
       - uses: actions/upload-artifact@v6
         with:
-          name: PiForge-3.4-Windows-x64
+          name: PiForge-4.0-Windows-x64
           path: dist/
           if-no-files-found: error
 
@@ -85,12 +102,14 @@ jobs:
       - name: Install a software OpenCL device for kernel tests
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends pocl-opencl-icd ocl-icd-libopencl1
+          sudo apt-get install -y --no-install-recommends pocl-opencl-icd ocl-icd-libopencl1 libgmp10
       - name: Exercise the same kernels via PoCL and compare 100,000 places
         env:
           PIFORGE_TEST_OPENCL: cpu
+          PIFORGE_REQUIRE_GMP: "1"
         run: cargo test --locked --release --bin piforge -- --nocapture
       - name: Compare a ten-million-place CPU run to the directed MPFR reference
         run: |
+          PIFORGE_PORTABLE=1 cargo test --locked --release --bin piforge
           cargo run --locked --release -- 10m --cpu -o pi-10000000.txt
           echo "000ef6ea6a6996252017f7a7698d386bfb5fe9539493c7667cc99a6d6e96b6f1  pi-10000000.txt" | sha256sum --check

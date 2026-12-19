@@ -37,6 +37,11 @@ pub fn plan(o: &Options) -> Result<(), String> {
         o.start, o.digits
     );
     println!("Output length {bytes} bytes");
+    if o.constant != crate::constants::Constant::Pi {
+        println!("CPU only, in RAM. Decimal offsets still require full precision.");
+        println!("No series checkpoints. Maximum end position 100M.");
+        return Ok(());
+    }
     let check = matches!(&o.target, Target::Check(_));
     let storage = if check {
         minimum(total, true)

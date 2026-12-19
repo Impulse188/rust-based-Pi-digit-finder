@@ -1,6 +1,9 @@
 #![deny(unsafe_code)]
 
 mod audit;
+mod constants;
+#[allow(unsafe_code)]
+mod cpu;
 mod checkpoint;
 #[allow(unsafe_code)]
 mod cuda;
@@ -25,6 +28,7 @@ mod progress;
 
 use cli::{Options, Target};
 use engine::Formula;
+use constants::Constant;
 use progress::Progress;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -34,6 +38,7 @@ fn run(options: Options) -> Result<(), String> {
         return workspace::plan(&options);
     }
     let Options {
+        constant,
         digits,
         start,
         prefix,
@@ -98,6 +103,9 @@ fn run(options: Options) -> Result<(), String> {
         rayon::current_num_threads()
     ));
 
+    if total >= 100_000 {
+        ui.note(if cpu::active() { "CPU arithmetic: GMP x64" } else { "CPU arithmetic: portable Rust" });
+    }
     if let Target::Check(path) = &target {
         let file = files::open_check(path, digits)?;
         let reference = engine::run_job(Formula::Ramanujan, total, &ui, None, &job)?;
@@ -118,7 +126,14 @@ fn run(options: Options) -> Result<(), String> {
             .ok_or("no GPU for the benchmark")?
             .benchmark(digits, &ui);
     }
-    let text = engine::run_job(Formula::Chudnovsky, total, &ui, device.as_ref(), &job)?;
+    let start_time = std::time::Instant::now();
+    let text = if constant == Constant::Pi {
+        engine::run_job(Formula::Chudnovsky, total, &ui, device.as_ref(), &job)?
+    } else {
+        constants::run_job(constant, total, &ui, &job)?
+    };
+    ui.note(&format!("Primary calculation through decimal checks: {:.6} s",
+                     start_time.elapsed().as_secs_f64()));
     if let Some(gpu) = device {
         gpu.report(&ui);
         if mode != gpu::Mode::Auto {

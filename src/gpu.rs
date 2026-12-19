@@ -11,6 +11,7 @@ use opencl3::memory::{Buffer, ClMem, CL_MEM_READ_WRITE};
 use opencl3::program::Program;
 use opencl3::types::CL_BLOCKING;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use crate::progress::DeviceStats;
 use std::time::{Duration, Instant};
@@ -95,13 +96,21 @@ enum Backend {
 }
 
 impl Backend {
-    fn multiply(&mut self, a: &Natural, b: &Natural) -> Result<Natural, String> {
+    fn transfer(&mut self, a: &Natural, b: &Natural) -> Result<Vec<u64>, String> {
         match self {
             #[cfg(test)]
-            Self::Reference => Ok(a * b),
-            Self::Cuda(d) => d.multiply(a, b),
-            Self::OpenCl(d) => d.multiply(a, b),
+            Self::Reference => {
+                let words = a.as_limbs_asc().len() + b.as_limbs_asc().len();
+                let mut limbs = (a * b).as_limbs_asc().to_vec();
+                limbs.resize(packed_len(words), 0);
+                Ok(limbs)
+            }
+            Self::Cuda(d) => d.transfer(a, b),
+            Self::OpenCl(d) => d.transfer(a, b),
         }
+    }
+    fn multiply(&mut self, a: &Natural, b: &Natural) -> Result<Natural, String> {
+        finish(self.transfer(a, b)?, a, b)
     }
     fn properties(&self) -> (String, usize) {
         match self {
@@ -115,6 +124,8 @@ impl Backend {
 
 pub struct Accelerator {
     session: Mutex<Session>,
+    count: AtomicU64,
+    queue: Queue,
     threshold: usize,
     required: bool,
     stats: Arc<DeviceStats>,
@@ -123,8 +134,37 @@ pub struct Accelerator {
 
 struct Session {
     driver: Backend,
-    count: u64,
     failure: Option<String>,
+}
+
+// Estimate queue cost in transform points. A faster device may accept a
+// short backlog, but never serialize all CPU workers behind a single GPU.
+// The atomic is advisory. The mutex protects every device operation.
+struct Queue {
+    points: AtomicUsize,
+    depth: usize,
+}
+
+struct Ticket<'a>(&'a Queue, usize);
+
+impl Queue {
+    fn new(cpu: Duration, gpu: Duration) -> Self {
+        let depth = (cpu.as_nanos() / gpu.as_nanos().max(1)).clamp(1, 4) as usize;
+        Self { points: AtomicUsize::new(0), depth }
+    }
+    fn enter(&self, points: usize, force: bool) -> Option<Ticket<'_>> {
+        self.points.fetch_update(Relaxed, Relaxed, |busy| {
+            let next = busy.checked_add(points)?;
+            (force || next <= self.depth * points).then_some(next)
+        }).ok()?;
+        Some(Ticket(self, points))
+    }
+}
+
+impl Drop for Ticket<'_> {
+    fn drop(&mut self) {
+        self.0.points.fetch_sub(self.1, Relaxed);
+    }
 }
 
 impl Accelerator {
@@ -186,7 +226,7 @@ impl Accelerator {
                 if let Some(gpu) = &active {
                     ui.track(gpu.stats.clone());
                     ui.note(if gpu.required {
-                        "Dedicated GPU selected. Eligible products wait for the device."
+                        "Dedicated GPU selected. CPU workers share the load when the GPU queue fills."
                     } else {
                         "Auto selected GPU. Busy workers can also multiply on the CPU."
                     });
@@ -217,8 +257,15 @@ impl Accelerator {
             let a = sample(words, 0xe8f1_239d_a864_27bc);
             let b = sample(words - 17, 0x54cb_a631_b9e8_0001);
             let start = Instant::now();
-            let reference = &a * &b;
-            let cpu = start.elapsed();
+            let reference = crate::cpu::mul(&a, &b);
+            let first = start.elapsed();
+            let start = Instant::now();
+            let repeat = crate::cpu::mul(&a, &b);
+            let cpu = first.min(start.elapsed());
+            if repeat != reference {
+                return Err("CPU calibration inconsistent".into());
+            }
+            drop(repeat);
             let mut gpu = Duration::MAX;
             for _ in 0..2 {
                 let start = Instant::now();
@@ -235,26 +282,39 @@ impl Accelerator {
                 cpu.as_secs_f64() * 1000.,
                 gpu.as_secs_f64() * 1000.
             );
-            if mode != Mode::Auto || gpu < cpu.mul_f64(0.90) {
-                chosen = Some(if mode != Mode::Auto { MIN_WORDS } else { words });
+            let faster = gpu < cpu.mul_f64(0.90);
+            if mode != Mode::Auto || faster {
+                let queue = Queue::new(cpu, gpu);
+                // Tiny products are launch-bound. In explicit mode lower the
+                // cutoff only when even the first sample wins decisively.
+                let threshold = if mode != Mode::Auto && words == 8192 && queue.depth == 4 {
+                    MIN_WORDS
+                } else {
+                    words
+                };
+                chosen = Some((threshold, queue));
+            }
+            if faster {
                 break;
             }
         }
-        if let Some(threshold) = chosen {
+        if let Some((threshold, queue)) = chosen {
+            let depth = queue.depth;
             let session = Mutex::new(Session {
                 driver,
-                count: 0,
                 failure: None,
             });
             Ok((
                 Some(Self {
                     session,
+                    count: AtomicU64::new(0),
+                    queue,
                     threshold,
                     required: mode != Mode::Auto,
                     stats: Arc::new(DeviceStats::default()),
                     max_points,
                 }),
-                format!("{report}. GPU enabled."),
+                format!("{report}. GPU enabled. Threshold {threshold} limbs, queue depth {depth}."),
             ))
         } else if mode != Mode::Auto {
             Err("insufficient memory for the GPU self-test".into())
@@ -281,29 +341,35 @@ impl Accelerator {
         {
             return None;
         }
-        // The device lock is never held across rayon::join. In explicit mode
-        // backpressure keeps eligible products on the chosen GPU.
-        let mut session = if self.required {
-            self.session.lock().ok()?
-        } else {
-            self.session.try_lock().ok()?
+        let (packed, timing) = {
+            let _ticket = self.queue.enter((x + y).next_power_of_two() * 4, force)?;
+            let mut session = self.session.lock().ok()?;
+            if session.failure.is_some() {
+                return None;
+            }
+            let packed = match session.driver.transfer(a, b) {
+                Ok(packed) => packed,
+                Err(e) => {
+                    session.failure = Some(e);
+                    return None;
+                }
+            };
+            let timing = match &session.driver {
+                Backend::Cuda(d) => Some(d.last_ms),
+                _ => None,
+            };
+            (packed, timing)
         };
-        if session.failure.is_some() {
-            return None;
-        }
-        match session.driver.multiply(a, b) {
+        // Never join a Rayon task while owning the driver lock. Other
+        // products may now transform while the CPU certifies this one.
+        match finish(packed, a, b) {
             Ok(product) => {
-                session.count += 1;
-                self.stats.record(match &session.driver {
-                    #[cfg(test)]
-                    Backend::Reference => None,
-                    Backend::Cuda(d) => Some(d.last_ms),
-                    Backend::OpenCl(_) => None,
-                });
+                self.count.fetch_add(1, Relaxed);
+                self.stats.record(timing);
                 Some(product)
             }
             Err(e) => {
-                session.failure = Some(e);
+                self.session.lock().ok()?.failure.get_or_insert(e);
                 None
             }
         }
@@ -312,11 +378,7 @@ impl Accelerator {
     pub fn benchmark(&self, digits: u64, ui: &Progress) -> Result<(), String> {
         use crate::engine::{calculate, calculate_with, Formula};
 
-        let before = self
-            .session
-            .lock()
-            .map_err(|_| "lost device session")?
-            .count;
+        let before = self.count.load(Relaxed);
         ui.note("Benchmark 1/2  |  CPU");
         let start = Instant::now();
         let baseline = calculate(Formula::Chudnovsky, digits, ui)?;
@@ -332,7 +394,7 @@ impl Accelerator {
         if let Some(error) = &state.failure {
             return Err(format!("GPU disabled during benchmark: {error}"));
         }
-        let used = state.count - before;
+        let used = self.count.load(Relaxed) - before;
         if used == 0 {
             return Err("no products reached the GPU. Try a larger precision".into());
         }
@@ -361,8 +423,9 @@ impl Accelerator {
 
     pub fn report(&self, ui: &Progress) {
         if let Ok(session) = self.session.lock() {
-            ui.note(&format!("{} products completed on {}", session.count, session.driver.properties().0));
-            if session.count == 0 {
+            let count = self.count.load(Relaxed);
+            ui.note(&format!("{count} products completed on {}", session.driver.properties().0));
+            if count == 0 {
                 ui.note("No eligible computation ran on the GPU. Device self-tests are excluded.");
             } else if matches!(&session.driver, Backend::Cuda(_)) {
                 ui.note(&format!(
@@ -380,14 +443,14 @@ impl Accelerator {
 pub fn multiply(device: Option<&Accelerator>, a: &Natural, b: &Natural) -> Natural {
     device
         .and_then(|gpu| gpu.attempt(a, b, false))
-        .unwrap_or_else(|| a * b)
+        .unwrap_or_else(|| crate::cpu::mul(a, b))
 }
 
 // Include at least the actual numerator product for tiny explicit jobs.
 pub fn scale(device: Option<&Accelerator>, a: &Natural, b: &Natural) -> Natural {
     device
         .and_then(|gpu| gpu.attempt(a, b, true))
-        .unwrap_or_else(|| a * b)
+        .unwrap_or_else(|| crate::cpu::mul(a, b))
 }
 
 fn sample(words: usize, mut x: u64) -> Natural {
@@ -422,8 +485,8 @@ struct Driver {
     pointwise: Kernel,
     inverse: Kernel,
     reconstruct: Kernel,
+    pack: Kernel,
     workspace: Option<Workspace>,
-    host: Vec<u64>,
 }
 
 fn message(e: impl std::fmt::Display) -> String {
@@ -498,8 +561,8 @@ impl Driver {
             pointwise: kernel("pointwise")?,
             inverse: kernel("inverse")?,
             reconstruct: kernel("reconstruct")?,
+            pack: kernel("pack_limbs")?,
             workspace: None,
-            host: vec![],
         })
     }
 
@@ -532,20 +595,20 @@ impl Driver {
         Ok(())
     }
 
-    fn multiply(&mut self, a: &Natural, b: &Natural) -> Result<Natural, String> {
+    fn transfer(&mut self, a: &Natural, b: &Natural) -> Result<Vec<u64>, String> {
         let x = a.as_limbs_asc();
         let y = b.as_limbs_asc();
         if x.is_empty() || y.is_empty() {
-            return Ok(Natural::from(0u8));
+            return Err("empty OpenCL input".into());
         }
-        let len = (x.len() + y.len()) * 4;
-        let n = len.next_power_of_two();
+        let words = x.len() + y.len();
+        let n = (words * 4).next_power_of_two().max(32);
         self.reserve(n)?;
         let space = self.workspace.as_mut().ok_or("missing GPU buffers")?;
         let io = space.io.get();
         let data = space.data.get();
         let roots = space.roots.get();
-        self.host.resize(len, 0);
+        let mut host = vec![0u64; packed_len(words)];
         // SAFETY: all transfers are blocking and inside the allocated range.
         // Kernel argument types match ntt.cl. The in-order queue separates
         // stages, and the session lock prevents concurrent argument changes.
@@ -591,11 +654,16 @@ impl Driver {
             self.reconstruct.set_arg(0, &io).map_err(message)?;
             self.reconstruct.set_arg(1, &(n as u32)).map_err(message)?;
             launch(&self.queue, &self.reconstruct, n)?;
+            self.pack.set_arg(0, &io).map_err(message)?;
+            self.pack.set_arg(1, &data).map_err(message)?;
+            self.pack.set_arg(2, &(words as u32)).map_err(message)?;
+            self.pack.set_arg(3, &coefficient_limit(x.len(), y.len())).map_err(message)?;
+            launch(&self.queue, &self.pack, n / 4)?;
             self.queue
-                .enqueue_read_buffer(&space.io, CL_BLOCKING, 0, &mut self.host, &[])
+                .enqueue_read_buffer(&space.data, CL_BLOCKING, 0, &mut host, &[])
                 .map_err(message)?;
         }
-        finish(&self.host, a, b)
+        Ok(host)
     }
 }
 
@@ -610,28 +678,58 @@ unsafe fn launch(queue: &CommandQueue, kernel: &Kernel, count: usize) -> Result<
     Ok(())
 }
 
-pub(crate) fn finish(coeffs: &[u64], a: &Natural, b: &Natural) -> Result<Natural, String> {
-    let shorter = a.as_limbs_asc().len().min(b.as_limbs_asc().len());
-    let bound = 4 * shorter as u64 * 65535 * 65535;
-    let mut carry = 0;
-    let mut limbs = Vec::with_capacity(coeffs.len() / 4);
-    for chunk in coeffs.chunks_exact(4) {
-        let mut word = 0u64;
-        for (i, &c) in chunk.iter().enumerate() {
-            if c > bound {
-                return Err("GPU coefficient outside its exact bound".into());
-            }
-            let v = c + carry;
-            word |= (v & 0xffff) << (16 * i);
-            carry = v >> 16;
+pub(crate) fn coefficient_limit(x: usize, y: usize) -> u64 {
+    4 * x.min(y) as u64 * 65535 * 65535
+}
+
+pub(crate) fn packed_len(words: usize) -> usize {
+    words + words.div_ceil(8)
+}
+
+// The device adds each raw limb's high part into the next limb. For every
+// overflow byte, add the missing unit one limb further up. All-ones runs
+// can be arbitrarily long. Most groups of eight have no outstanding carry.
+fn carry(packet: &mut [u64], words: usize) -> Result<(), String> {
+    if packet.len() != packed_len(words) {
+        return Err("incorrect GPU packet size".into());
+    }
+    let (limbs, flags) = packet.split_at_mut(words);
+    for (group, &bits) in flags.iter().enumerate() {
+        if bits == 0 {
+            continue;
         }
-        limbs.push(word);
+        for (byte, flag) in bits.to_le_bytes().into_iter().enumerate() {
+            if flag == 0 {
+                continue;
+            }
+            let i = group * 8 + byte;
+            if flag != 1 || i == 0 || i >= words {
+                return Err("GPU coefficient, padding or carry flag check failed".into());
+            }
+            let mut k = i + 1;
+            loop {
+                let Some(limb) = limbs.get_mut(k) else {
+                    return Err("GPU carry outside the product".into());
+                };
+                *limb = limb.wrapping_add(1);
+                if *limb != 0 {
+                    break;
+                }
+                k += 1;
+            }
+        }
     }
-    if carry != 0 || coeffs.last() != Some(&0) {
-        return Err("GPU carry or zero-padding check failed".into());
-    }
-    let product = Natural::from_owned_limbs_asc(limbs);
-    if Residues::big(&product) != Residues::big(a) * Residues::big(b) {
+    Ok(())
+}
+
+pub(crate) fn finish(mut packet: Vec<u64>, a: &Natural, b: &Natural) -> Result<Natural, String> {
+    let words = a.as_limbs_asc().len() + b.as_limbs_asc().len();
+    carry(&mut packet, words)?;
+    packet.truncate(words);
+    let product = Natural::from_owned_limbs_asc(packet);
+    let left = Residues::big(a);
+    let right = if ptr::eq(a, b) { left } else { Residues::big(b) };
+    if Residues::big(&product) != left * right {
         return Err("GPU product failed its modular checks".into());
     }
     Ok(product)
@@ -664,31 +762,73 @@ mod tests {
     fn bad_device_results_are_rejected() {
         let x = Natural::from(7u64);
         let y = Natural::from(9u64);
-        let mut coeffs = vec![0u64; 8];
-        coeffs[0] = 63;
-        assert_eq!(finish(&coeffs, &x, &y).unwrap(), Natural::from(63u8));
-        coeffs[0] = 64;
-        assert!(finish(&coeffs, &x, &y).is_err());
-        coeffs[0] = u64::MAX;
-        assert!(finish(&coeffs, &x, &y).is_err());
-        coeffs[0] = 63;
-        coeffs[7] = 1;
-        assert!(finish(&coeffs, &x, &y).is_err());
+        assert_eq!(finish(vec![63, 0, 0], &x, &y).unwrap(), Natural::from(63u8));
+        for packet in [
+            vec![63, 0],             // truncated transfer
+            vec![64, 0, 0],          // incorrect product
+            vec![63, 0, 2],          // coefficient bound or padding error
+            vec![63, 0, 1],          // no carry into the first word
+            vec![63, 0, 1 << 8],     // carry beyond final limb
+            vec![63, 0, 1 << 16],    // uninitialized trailing flags
+        ] {
+            assert!(finish(packet, &x, &y).is_err());
+        }
+    }
+
+    #[test]
+    fn packed_carries_cross_word_and_flag_boundaries() {
+        for words in [8, 9, 15, 16, 17, 1025] {
+            let mut packet = vec![0; packed_len(words)];
+            packet[2..words - 1].fill(u64::MAX);
+            packet[words] = 1 << 8;
+            carry(&mut packet, words).unwrap();
+            assert!(packet[..words - 1].iter().all(|&x| x == 0));
+            assert_eq!(packet[words - 1], 1);
+            packet[..words].fill(u64::MAX);
+            assert!(carry(&mut packet, words).is_err());
+        }
+        let mut packet = vec![0; packed_len(18)];
+        packet[18] = 1 << 56;
+        packet[19] = 1;
+        carry(&mut packet, 18).unwrap();
+        assert_eq!(&packet[7..11], &[0, 1, 1, 0]);
+    }
+
+    #[test]
+    fn calibrated_backlog_sends_overflow_work_to_cpu() {
+        let fast = Queue::new(Duration::from_millis(10), Duration::from_millis(1));
+        let slow = Queue::new(Duration::from_millis(2), Duration::from_millis(3));
+        assert_eq!((fast.depth, slow.depth), (4, 1));
+        let a = fast.enter(8192, false).unwrap();
+        assert!(fast.enter(1024, false).is_none());
+        assert!(fast.enter(1024, true).is_some());
+        assert!(fast.enter(8192, false).is_some());
+        drop(a);
+        assert_eq!(fast.points.load(Relaxed), 0);
+        let _held = slow.enter(8192, false).unwrap();
+        assert!(slow.enter(8192, false).is_none());
     }
 
     #[test]
     #[ignore = "ten million places through the wide path with CPU products"]
     fn wide_path_ten_million_mpfr() {
         use sha2::{Digest, Sha256};
-        let device = Accelerator::calibrate(Backend::Reference, Mode::Cuda)
+        let mut device = Accelerator::calibrate(Backend::Reference, Mode::Cuda)
             .unwrap().0.unwrap();
+        // A simulated device is slower than the CPU. Force the low cutoff
+        // to keep the integration test independent of calibration timing.
+        device.threshold = MIN_WORDS;
+        device.queue.depth = 4;
         let ui = Progress::new(false);
-        let result = calculate_with(Formula::Chudnovsky, 10_000_000, &ui, Some(&device)).unwrap();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let result = pool.install(|| {
+            calculate_with(Formula::Chudnovsky, 10_000_000, &ui, Some(&device)).unwrap()
+        });
         assert_eq!(
             format!("{:x}", Sha256::digest(result.as_bytes())),
             "000ef6ea6a6996252017f7a7698d386bfb5fe9539493c7667cc99a6d6e96b6f1"
         );
-        assert!(device.session.lock().unwrap().count > 119);
+        assert!(device.count.load(Relaxed) > 119);
     }
 
     #[test]
@@ -706,31 +846,29 @@ mod tests {
         let (device, report) =
             Accelerator::calibrate(Backend::OpenCl(driver), Mode::Gpu).unwrap();
         eprintln!("{report}");
-        let device = device.unwrap();
-        {
-            let mut session = device.session.lock().unwrap();
-            for (n, m) in [(1, 1), (32, 11), (8193, 8192), (127, 9), (16384, 16384)] {
-                let a = sample(n, 0xedcc_ee01_7c84_2ab5);
-                let b = sample(m, 0x13a1_471e_9c6b_d813);
-                let result = session.driver.multiply(&a, &b).unwrap();
-                assert_eq!(result, &a * &b, "lengths {n}, {m}");
-            }
+        let mut device = device.unwrap();
+        device.threshold = MIN_WORDS;
+        for (n, m) in [(1, 1), (3, 5), (4, 5), (32, 11), (8193, 8192), (127, 9), (16384, 16384)] {
+            let a = sample(n, 0xedcc_ee01_7c84_2ab5);
+            let b = sample(m, 0x13a1_471e_9c6b_d813);
+            let result = device.attempt(&a, &b, true).unwrap();
+            assert_eq!(result, &a * &b, "lengths {n}, {m}");
         }
         let ui = Progress::new(false);
         device.benchmark(100_000, &ui).unwrap();
         let computed = calculate_with(Formula::Chudnovsky, 100_000, &ui, Some(&device)).unwrap();
         let reference = calculate(Formula::Ramanujan, 100_000, &ui).unwrap();
         assert_eq!(computed, reference);
-        let count = device.session.lock().unwrap().count;
+        let count = device.count.load(Relaxed);
         let tiny = calculate_with(Formula::Chudnovsky, 12, &ui, Some(&device)).unwrap();
         assert_eq!(tiny, "3.141592653589\n");
-        assert_eq!(device.session.lock().unwrap().count, count + 1);
+        assert_eq!(device.count.load(Relaxed), count + 1);
         let state = device.session.lock().unwrap();
         assert!(state.failure.is_none(), "{:?}", state.failure);
-        assert!(state.count > 0);
+        assert!(device.count.load(Relaxed) > 0);
         eprintln!(
             "Validated {} OpenCL products during full calculation",
-            state.count
+            device.count.load(Relaxed)
         );
     }
 }

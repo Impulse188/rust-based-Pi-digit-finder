@@ -10,18 +10,58 @@ using System.Threading;
 
 namespace PiForge
 {
+    // IDs are also command-line options and filename components. Never
+    // accept an arbitrary string from a manifest, even with a valid checksum.
+    internal sealed class Constant
+    {
+        internal readonly string Id, Label, Reference;
+        Constant(string id, string label, string reference)
+        {
+            Id = id;
+            Label = label;
+            Reference = reference;
+        }
+
+        static string PiDigits()
+        {
+            using (var r = new StreamReader(typeof(Constant).Assembly.GetManifestResourceStream("PiForge.Reference")))
+                return r.ReadToEnd().Trim().Substring(0, 102);
+        }
+
+        internal static readonly Constant Pi = new Constant("pi", "π", PiDigits());
+        // Truncated to 100 decimal places. These previews are never used
+        // as calculation input or as a substitute for checking a batch.
+        internal static readonly Constant[] All = {
+            Pi,
+            new Constant("e", "e", "2.7182818284590452353602874713526624977572470936999595749669676277240766303535475945713821785251664274"),
+            new Constant("ln2", "ln(2)", "0.6931471805599453094172321214581765680755001343602552541206800094933936219696947156058633269964186875"),
+            new Constant("ln10", "ln(10)", "2.3025850929940456840179914546843642076011014886287729760333279009675726096773524802359972050895982983")
+        };
+
+        internal static Constant FromId(string id)
+        {
+            foreach (var item in All) if (item.Id == id) return item;
+            throw new InvalidDataException("Unknown constant in session file.");
+        }
+    }
+
     // One immutable manifest, one engine workspace and one numbered file per
     // successful batch. Only a complete file with a matching receipt counts.
     internal sealed class Session : IDisposable
     {
         internal const long Max = 10000000000000L;
+        internal const long RamLimit = 1000000000L;
+        internal const long OtherLimit = 100000000L;
+        internal long EndLimit { get { return Number == Constant.Pi ? Max : OtherLimit; } }
+        internal bool InRam(long end) { return FastRam && end <= RamLimit; }
         internal const string Manifest = "session.piforge";
         internal readonly string Folder;
         internal readonly long Start;
         internal long Size { get; private set; }
         long lastSize;
         internal long LastSize { get { return lastSize; } }
-        internal readonly bool Verify;
+        internal readonly bool Verify, FastRam;
+        internal readonly Constant Number;
         internal long Batches { get; private set; }
         internal long Saved { get; private set; }
         internal long Next { get { return Start + Saved; } }
@@ -81,7 +121,8 @@ namespace PiForge
         static string Digest(byte[] bytes) { return BitConverter.ToString(bytes).Replace("-", ""); }
         static string Hash(string path, CancellationToken token)
         {
-            using (var sha = SHA256.Create())
+            // Let Windows CNG hash large session files with its native implementation.
+            using (var sha = new SHA256Cng())
             using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan)) {
                 var buffer = new byte[1024 * 1024];
                 int n;
@@ -94,15 +135,21 @@ namespace PiForge
             }
         }
 
-        static string Header(long size, long start, bool verify)
+        static string Header(long size, long start, bool verify, Constant number, bool ram, bool legacy = false)
         {
-            string text = "PiForge 3\n" + size + "\n" + start + "\n" + (verify ? "1" : "0") + "\n";
+            string text = (legacy ? "PiForge 3\n" : "PiForge 4\n") + size + "\n" + start + "\n" + (verify ? "1" : "0") + "\n";
+            if (!legacy) text += number.Id + "\n" + (ram ? "1" : "0") + "\n";
             using (var h = SHA256.Create()) return text + Digest(h.ComputeHash(Encoding.ASCII.GetBytes(text))) + "\n";
         }
 
-        Session(string folder, long size, long start, bool verify)
+        Session(string folder, long size, long start, bool verify, Constant number, bool ram)
         {
             if (size < 1 || start < 0 || start > Max - size) throw new InvalidDataException("The requested range exceeds 10 trillion digits.");
+            if (number != Constant.Pi && (verify || !ram))
+                throw new InvalidDataException("Only π supports extra verification or checkpoints.");
+            FastRam = ram;
+            Number = number;
+            if (start + size > EndLimit) throw new InvalidDataException("This constant supports up to 100M decimal places.");
             Size = size;
             Start = start;
             Verify = verify;
@@ -110,14 +157,14 @@ namespace PiForge
             lease = File.Open(Path.Combine(folder, "session.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
 
-        internal static Session Create(string root, long size, long start, bool verify)
+        internal static Session Create(string root, long size, long start, bool verify, Constant number = null, bool ram = false)
         {
             string dir = Path.Combine(root, DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss") + " " + Guid.NewGuid().ToString("N").Substring(0, 6));
             Directory.CreateDirectory(dir);
-            var s = new Session(dir, size, start, verify);
+            var s = new Session(dir, size, start, verify, number ?? Constant.Pi, ram);
             try {
                 using (var f = new FileStream(Path.Combine(dir, Manifest), FileMode.CreateNew))
-                using (var w = new StreamWriter(f, Encoding.ASCII)) w.Write(Header(size, start, verify));
+                using (var w = new StreamWriter(f, Encoding.ASCII)) w.Write(Header(size, start, verify, s.Number, s.FastRam));
                 Directory.CreateDirectory(Path.Combine(dir, "checks"));
                 return s;
             } catch { s.Dispose(); throw; }
@@ -129,21 +176,24 @@ namespace PiForge
                 throw new InvalidDataException("Select a session.piforge file.");
             string raw = File.ReadAllText(path);
             var parts = raw.Split('\n');
-            if (parts.Length != 6) throw new InvalidDataException("Invalid session file.");
+            bool legacy = parts[0] == "PiForge 3";
+            if (parts.Length != (legacy ? 6 : 8)) throw new InvalidDataException("Invalid session file.");
+            var number = legacy ? Constant.Pi : Constant.FromId(parts[4]);
+            bool ram = !legacy && parts[5] == "1";
             long size = Parse(parts[1], false);
             long start = Parse(parts[2], true);
             bool verify = parts[3] == "1";
-            if (Header(size, start, verify) != raw) throw new InvalidDataException("The session file checksum failed.");
-            var s = new Session(Path.GetDirectoryName(path), size, start, verify);
+            if (Header(size, start, verify, number, ram, legacy) != raw) throw new InvalidDataException("The session file checksum failed.");
+            var s = new Session(Path.GetDirectoryName(path), size, start, verify, number, ram);
             try {
                 // v3 files already encode their inclusive positions. The
                 // immutable header supplies a default for empty sessions.
                 // Never multiply a batch count by the most recent size.
-                string[] files = Directory.GetFiles(s.Folder, "pi-*.txt");
+                string[] files = Directory.GetFiles(s.Folder, number.Id + "-*.txt");
                 Array.Sort(files, StringComparer.Ordinal);
                 foreach (string file in files) {
                     token.ThrowIfCancellationRequested();
-                    var range = Regex.Match(Path.GetFileName(file), @"\Api-([0-9]{14})-([0-9]{14})\.txt\z");
+                    var range = Regex.Match(Path.GetFileName(file), @"\A" + number.Id + @"-([0-9]{14})-([0-9]{14})\.txt\z");
                     if (!range.Success) throw new InvalidDataException("Unexpected batch filename.\n" + file);
                     long first = Int64.Parse(range.Groups[1].Value, CultureInfo.InvariantCulture);
                     long last = Int64.Parse(range.Groups[2].Value, CultureInfo.InvariantCulture);
@@ -166,7 +216,7 @@ namespace PiForge
         // the current worker has returned and published its file.
         internal void SetSize(long count)
         {
-            if (count < 1 || count > Max - Next)
+            if (count < 1 || count > EndLimit - Next)
                 throw new InvalidOperationException("The next batch exceeds the remaining digit range.");
             Size = count;
         }
@@ -181,7 +231,8 @@ namespace PiForge
         static string TimeRecord(string file, string digest, long ns)
         {
             string text = ns.ToString(CultureInfo.InvariantCulture) + "\n" + Path.GetFileName(file) + "\n" + digest + "\n";
-            using (var sha = SHA256.Create())
+            // Let Windows CNG hash large session files with its native implementation.
+            using (var sha = new SHA256Cng())
                 return text + Digest(sha.ComputeHash(Encoding.ASCII.GetBytes(text))) + "\n";
         }
 
@@ -218,7 +269,7 @@ namespace PiForge
         internal string FileAt(long after) { return FileAt(after, Size); }
         internal string FileAt(long after, long count)
         {
-            return Path.Combine(Folder, "pi-" + (after + 1).ToString("D14", CultureInfo.InvariantCulture)
+            return Path.Combine(Folder, Number.Id + "-" + (after + 1).ToString("D14", CultureInfo.InvariantCulture)
                 + "-" + (after + count).ToString("D14", CultureInfo.InvariantCulture) + ".txt");
         }
 
@@ -242,20 +293,22 @@ namespace PiForge
         {
             token.ThrowIfCancellationRequested();
             if (clock == null) clock = Stopwatch.StartNew();
-            if (Next > Max - Size) throw new InvalidOperationException("This batch would exceed the 10 trillion digit limit.");
+            if (Next > EndLimit - Size) throw new InvalidOperationException("This batch would exceed the supported digit limit.");
             if (!File.Exists(Engine)) throw new FileNotFoundException("Extract the entire ZIP. Keep piforge.exe beside PiForge Desktop.exe.");
             string final = FileAt(Next);
             if (File.Exists(final)) throw new IOException("An output file already exists. No files were changed.");
             string file = "working-" + Guid.NewGuid().ToString("N") + ".part";
             string pending = Path.Combine(Folder, file);
-            string args = Size + " --start " + Next + " --work-dir . -o " + file;
+            if (Number != Constant.Pi && prefix != null) throw new InvalidOperationException("A prefix file requires π.");
+            string args = Size + " --constant " + Number.Id + " --start " + Next + " -o " + file;
+            if (!InRam(Next + Size)) args += " --work-dir .";
             if (Verify) args += " --verify";
             if (prefix != null && Batches == 0) args += " --prefix \"" + prefix + "\"";
             var info = new ProcessStartInfo(Engine, args) {
                 WorkingDirectory = Folder, UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8
             };
-            device.Configure(info);
+            (Number == Constant.Pi ? device : DeviceChoice.Cpu).Configure(info);
             info.EnvironmentVariables["PIFORGE_DESKTOP"] = "1";
             long computeNs = 0;
             bool published = false;

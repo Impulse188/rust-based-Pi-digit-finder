@@ -71,6 +71,31 @@
                 </ControlTemplate>
             </Setter.Value></Setter>
         </Style>
+        <Style TargetType="RadioButton">
+            <Setter Property="Cursor" Value="Hand"/><Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="Template"><Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border Name="Choice" Background="Transparent" CornerRadius="6" BorderThickness="1" BorderBrush="Transparent">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Choice" Property="Background" Value="#283345"/></Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Choice" Property="Background" Value="#21413F"/>
+                            <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Choice" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsEnabled" Value="False"/><Condition Property="IsChecked" Value="False"/>
+                            </MultiTrigger.Conditions>
+                            <Setter Property="Opacity" Value="0.5"/>
+                        </MultiTrigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value></Setter>
+        </Style>
         <Style TargetType="CheckBox">
             <Setter Property="Cursor" Value="Hand"/><Setter Property="Foreground" Value="#EAF0F9"/>
             <Setter Property="Template"><Setter.Value>
@@ -105,7 +130,17 @@
                           VerticalAlignment="Center" HorizontalAlignment="Center" Stretch="Uniform" Width="22" Height="19"/>
                 </Border>
                 <TextBlock Text="PiForge" FontSize="21" FontWeight="SemiBold" Margin="11,0,0,1"/>
-                <TextBlock Text="3.4" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
+                <TextBlock Text="4.0" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
+                <Border Background="#0D121C" CornerRadius="9" BorderBrush="#293547" BorderThickness="1" Padding="3" Margin="26,0,0,0"
+                        VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                        ToolTip="Choose a constant before starting a session. Select New session to switch.">
+                    <UniformGrid Name="Constants" Rows="1" Width="238" Height="31" AutomationProperties.Name="Constant">
+                        <RadioButton Name="Select_pi" Content="π" IsChecked="True" FontSize="17" AutomationProperties.Name="Pi"/>
+                        <RadioButton Name="Select_e" Content="e" FontSize="16" AutomationProperties.Name="Euler’s number"/>
+                        <RadioButton Name="Select_ln2" Content="ln(2)" AutomationProperties.Name="Natural logarithm of 2"/>
+                        <RadioButton Name="Select_ln10" Content="ln(10)" AutomationProperties.Name="Natural logarithm of 10"/>
+                    </UniformGrid>
+                </Border>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button Name="OpenSession" Style="{StaticResource bare}" ToolTip="Choose a session.piforge file">
                         <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8E5;" Margin="0,0,8,0"/><TextBlock Text="Open session"/></StackPanel>
@@ -217,7 +252,14 @@
                                 </ComboBox.ItemContainerStyle>
                             </ComboBox>
                         </StackPanel>
+                        <Border Name="CpuNote" Visibility="Collapsed" Background="#162E31" CornerRadius="8" Padding="12,8" Margin="0,10,0,0">
+                            <StackPanel>
+                                <TextBlock Text="Parallel CPU" FontWeight="SemiBold" Foreground="{StaticResource Accent}"/>
+                                <TextBlock Text="Up to 100M places including skipped digits. Every batch is checked before saving." TextWrapping="Wrap" Style="{StaticResource hint}" Margin="0,3,0,0"/>
+                            </StackPanel>
+                        </Border>
                         <Border Name="Rule1" Height="1" Background="{StaticResource Edge}"/>
+                        <CheckBox Name="FastRam" IsChecked="True" Content="Fast RAM mode" ToolTip="Skip disk checkpoints through 1B places. Saved digit files and checks are retained. Turn off to reuse series checkpoints across batches."/>
                         <CheckBox Name="Verify" Content="Extra verification" ToolTip="Recompute each batch using Ramanujan’s formula on the CPU"/>
                         <TextBlock Name="VerifyHint" Text="Check with a second formula" Style="{StaticResource hint}" Margin="0,3,0,0"/>
                         <CheckBox Name="Continuous" Content="Continue automatically" ToolTip="Switch off at any time to finish this batch and stop"/>
@@ -232,7 +274,7 @@
                             </Button>
                         </Grid>
                         <Border Name="Rule2" Height="1" Background="{StaticResource Edge}"/>
-                        <TextBlock Text="Save location" Margin="0,0,0,8"/>
+                        <TextBlock Name="SaveLabel" Text="Save location" Margin="0,0,0,8"/>
                         <Button Name="Browse" Height="38" HorizontalContentAlignment="Stretch">
                             <DockPanel>
                                 <TextBlock Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" Foreground="#B0BED1" Margin="0,0,9,0"/>

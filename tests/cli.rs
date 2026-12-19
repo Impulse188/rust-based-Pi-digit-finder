@@ -243,3 +243,30 @@ fn list_gpus_and_reject_unavailable_slots() {
         assert!(r.stdout.is_empty());
     }
 }
+
+#[test]
+fn constants_match_directed_mpfr() {
+    for row in include_str!("../reference/constants.txt").lines() {
+        let fields: Vec<_> = row.split_whitespace().collect();
+        let bytes = success(pi().args([fields[1], "--constant", fields[0], "--stdout", "--quiet"])
+                             .output().unwrap());
+        assert_eq!(format!("{:x}", Sha256::digest(bytes)), fields[2], "{row}");
+    }
+}
+
+#[test]
+fn constant_options_and_segmented_output() {
+    for name in ["e", "ln2", "ln10"] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| pi().current_dir(dir.path())
+            .args(["--constant", name]).args(args).output().unwrap();
+        success(run(&["100025"]));
+        let full = fs::read(dir.path().join(format!("{name}-100025.txt"))).unwrap();
+        let tail = success(run(&["25","--start","100k","--stdout"]));
+        assert_eq!(&full[100002..], &tail[..]);
+        for bad in ["12 --gpu", "10 --prefix x", "4 --work-dir d", "1 --verify",
+                    "4 --check x", "10 --constant pi", "1 --start 100m"] {
+            assert!(!run(&bad.split_whitespace().collect::<Vec<_>>()).status.success(), "{bad}");
+        }
+    }
+}

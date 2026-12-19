@@ -1,4 +1,5 @@
 use crate::{
+    constants::Constant,
     engine::MAX_DIGITS,
     gpu::Mode,
     range::{parse_count, Prefix},
@@ -7,7 +8,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 const HELP: &str = "\
-PiForge  |  Calculate and check the decimal digits of pi
+PiForge  |  Calculate and check decimal digits of pi, e, ln(2) and ln(10)
 
   piforge                               Interactive mode
   piforge DIGITS [-o FILE | --stdout] [--verify] [--cuda | --gpu | --cpu] [--threads N] [--quiet]
@@ -16,7 +17,12 @@ PiForge  |  Calculate and check the decimal digits of pi
   piforge DIGITS --benchmark [--threads N]
 
 DIGITS counts new decimal places. Examples: 50, 100_000, 500k, 1m, 1B, 3.14T
-The result is truncated. The default file is pi-DIGITS.txt in this folder.
+The result is truncated. The default file is NAME-DIGITS.txt in this folder.
+
+      --constant NAME pi (default), e, ln2, ln10. The latter three run in RAM
+                      on the CPU through 100M places with built-in checks.
+                      Prefix files, checkpoints, --verify, --check and GPU
+                      options apply to pi only.
 
       --start COUNT   Skip COUNT fractional digits. Write only new digits and LF.
       --prefix FILE   Check existing digits (3. followed by digits). Infer start.
@@ -41,6 +47,7 @@ The result is truncated. The default file is pi-DIGITS.txt in this folder.
 
   piforge 100 --start 1B --work-dir pi-work --plan
   piforge 100 --prefix pi-1000000.txt --resume pi-work
+  piforge 1m --constant ln2
   piforge 1m --verify
   piforge 1m --check pi-1000000.txt
   piforge 50 --stdout --quiet";
@@ -55,6 +62,7 @@ pub enum Target {
 
 #[derive(Debug)]
 pub struct Options {
+    pub constant: Constant,
     pub digits: u64,
     pub start: u64,
     pub prefix: Option<PathBuf>,
@@ -77,11 +85,23 @@ fn precision(input: &str) -> Result<u64, String> {
     Ok(count)
 }
 
-fn default_path(d: u64, start: u64, has_prefix: bool) -> PathBuf {
+impl Constant {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Pi => "pi",
+            Self::E => "e",
+            Self::Ln2 => "ln2",
+            Self::Ln10 => "ln10",
+        }
+    }
+}
+
+fn default_path(constant: Constant, d: u64, start: u64, has_prefix: bool) -> PathBuf {
+    let name = constant.id();
     if start != 0 || has_prefix {
-        PathBuf::from(format!("pi-after-{start}-next-{d}.txt"))
+        PathBuf::from(format!("{name}-after-{start}-next-{d}.txt"))
     } else {
-        PathBuf::from(format!("pi-{d}.txt"))
+        PathBuf::from(format!("{name}-{d}.txt"))
     }
 }
 
@@ -100,7 +120,8 @@ fn ask(prompt: &str) -> Result<String, String> {
 }
 
 fn interactive() -> Result<Options, String> {
-    eprintln!("PiForge   |   Decimal digits of pi\n");
+    eprintln!("PiForge   |   Mathematical constants\n");
+    let name = ask("Constant [pi, e, ln2, ln10] (Enter for pi): ")?.to_ascii_lowercase();
     let digits = loop {
         let input = ask("New decimal places (1000, 1m, 1B) [100000]: ")?;
         match precision(if input.is_empty() { "100000" } else { &input }) {
@@ -109,21 +130,25 @@ fn interactive() -> Result<Options, String> {
         }
     };
     let mut args = vec![digits.to_string()];
+    if !name.is_empty() {
+        args.extend(["--constant".to_owned(), name.clone()]);
+    }
     let start = ask("Skip how many decimal places? Enter for none or infer from a file: ")?;
     if !start.is_empty() {
         args.extend(["--start".to_owned(), start]);
     }
-    let prefix = ask("Existing prefix file to verify [none]: ")?;
+    let pi = name.is_empty() || name == "pi";
+    let prefix = if pi { ask("Existing prefix file to verify [none]: ")? } else { String::new() };
     if !prefix.is_empty() {
         args.extend(["--prefix".to_owned(), prefix.trim_matches('"').to_owned()]);
     }
     let mut options = parse(args.into_iter())?.ok_or("missing calculation options")?;
     let total = options.start + digits;
-    let work = ask(if total > 1_000_000_000 {
+    let work = if pi { ask(if total > 1_000_000_000 {
         "Disk workspace to create or resume [pi-work]: "
     } else {
         "Disk workspace to create or resume [none]: "
-    })?;
+    })? } else { String::new() };
     if !work.is_empty() {
         options.work = Some(PathBuf::from(work.trim_matches('"')));
     } else if total > 1_000_000_000 {
@@ -134,11 +159,11 @@ fn interactive() -> Result<Options, String> {
         options.plan = true;
         return Ok(options);
     }
-    let mut path = default_path(digits, options.start, options.prefix.is_some());
+    let mut path = default_path(options.constant, digits, options.start, options.prefix.is_some());
     let mut check = false;
     while path.try_exists().map_err(|e| e.to_string())? {
         eprintln!("{} already exists.", path.display());
-        if options.start != 0 || options.prefix.is_some() {
+        if !pi || options.start != 0 || options.prefix.is_some() {
             let input = ask("Enter a new output filename: ")?;
             if input.is_empty() {
                 return Err("a new filename is required".into());
@@ -154,7 +179,7 @@ fn interactive() -> Result<Options, String> {
         path = PathBuf::from(input);
     }
     let mut verify = false;
-    if !check {
+    if pi && !check {
         loop {
             let input = ask("Also recompute with a second formula? Slower [y/N]: ")?;
             match input.to_ascii_lowercase().as_str() {
@@ -172,7 +197,7 @@ fn interactive() -> Result<Options, String> {
     } else {
         Target::Save(path)
     };
-    if !check {
+    if pi && !check {
         let choice = ask("Compute device [Enter = auto, 1 = choose GPU, 2 = CPU]: ")?;
         match choice.trim() {
             "" | "0" => {}
@@ -201,6 +226,7 @@ fn interactive() -> Result<Options, String> {
 fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let mut args = args;
     let mut count = None;
+    let mut constant = None;
     let mut offset = None;
     let mut prefix: Option<PathBuf> = None;
     let mut work: Option<PathBuf> = None;
@@ -219,6 +245,17 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
             "-V" | "--version" => {
                 println!("PiForge {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
+            }
+            "--constant" => {
+                if constant.is_some() { return Err("supply --constant only once".into()); }
+                let name = args.next().ok_or("--constant requires pi, e, ln2 or ln10")?;
+                constant = Some(match name.to_ascii_lowercase().as_str() {
+                    "pi" => Constant::Pi,
+                    "e" => Constant::E,
+                    "ln2" => Constant::Ln2,
+                    "ln10" => Constant::Ln10,
+                    _ => return Err("choose --constant pi, e, ln2 or ln10".into()),
+                });
             }
             "--verify" => verify = true,
             "--plan" => plan = true,
@@ -315,6 +352,20 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
     {
         return Err("--start and --prefix are for calculating new digits only".into());
     }
+    let constant = constant.unwrap_or(Constant::Pi);
+    if constant != Constant::Pi {
+        if prefix.is_some() || work.is_some() || verify
+            || matches!(&target, Some(Target::Check(_) | Target::Benchmark))
+            || matches!(mode, Mode::Gpu | Mode::Cuda)
+            || gpu_name.is_some() || gpu_device.is_some()
+        {
+            return Err("GPU, checkpoints, prefix files and second-formula options require pi".into());
+        }
+        if digits + offset.unwrap_or(0) > 100_000_000 {
+            return Err("e, ln2 and ln10 support up to 100M places including skipped digits".into());
+        }
+        mode = Mode::Cpu;
+    }
     let start = match &prefix {
         Some(path) => Prefix::open(path, offset)?.digits(),
         None => offset.unwrap_or(0),
@@ -323,7 +374,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
         return Err(format!("the offset plus new digits exceeds {MAX_DIGITS}"));
     }
     let target =
-        target.unwrap_or_else(|| Target::Save(default_path(digits, start, prefix.is_some())));
+        target.unwrap_or_else(|| Target::Save(default_path(constant, digits, start, prefix.is_some())));
     if matches!(&target, Target::Benchmark) {
         if mode == Mode::Cpu || verify {
             return Err("use --benchmark without --cpu or --verify".into());
@@ -350,6 +401,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
         return Err("--check already uses the second formula. Omit --verify".into());
     }
     Ok(Some(Options {
+        constant,
         digits,
         start,
         prefix,

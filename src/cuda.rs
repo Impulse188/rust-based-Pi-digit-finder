@@ -1,6 +1,6 @@
 //! Native NVIDIA driver backend. The release contains PTX, so neither CUDA
 //! Toolkit nor NVRTC is needed at runtime. See compile_cuda.py for rebuilding it.
-use crate::gpu::Adapter;
+use crate::gpu::{coefficient_limit, packed_len, Adapter};
 use libloading::Library;
 use malachite_nz::natural::Natural;
 use std::ffi::{c_char, c_void, CStr};
@@ -154,7 +154,7 @@ impl Drop for Current<'_> {
     }
 }
 
-const ENTRIES: [&CStr; 7] = [
+const ENTRIES: [&CStr; 8] = [
     c"make_roots",
     c"unpack",
     c"forward",
@@ -162,6 +162,7 @@ const ENTRIES: [&CStr; 7] = [
     c"inverse",
     c"reconstruct",
     c"fused",
+    c"pack_limbs",
 ];
 
 pub struct Cuda {
@@ -171,10 +172,9 @@ pub struct Cuda {
     dev: i32,
     ctx: Handle,
     module: Handle,
-    kernels: [Handle; 7],
+    kernels: [Handle; 8],
     memory: Address,
     size: usize,
-    host: Vec<u64>,
     events: [Handle; 2],
     pub last_ms: f32,
 }
@@ -209,10 +209,9 @@ impl Cuda {
             dev,
             ctx,
             module: ptr::null_mut(),
-            kernels: [ptr::null_mut(); 7],
+            kernels: [ptr::null_mut(); 8],
             memory: 0,
             size: 0,
-            host: Vec::new(),
             events: [ptr::null_mut(); 2],
             last_ms: 0.0,
         };
@@ -258,24 +257,26 @@ impl Cuda {
         Ok(state)
     }
 
-    pub fn multiply(&mut self, a: &Natural, b: &Natural) -> Result<Natural, String> {
+    pub fn transfer(&mut self, a: &Natural, b: &Natural) -> Result<Vec<u64>, String> {
         let x = a.as_limbs_asc();
         let y = b.as_limbs_asc();
         if x.is_empty() || y.is_empty() {
-            return Ok(Natural::from(0u8));
+            return Err("empty CUDA input".into());
         }
         let words = x.len().checked_add(y.len()).ok_or("CUDA input overflow")?;
         if words > self.max_points / 4 {
             return Err("CUDA input exceeds transform limit".into());
         }
         let len = 4 * words;
-        let n = len.next_power_of_two();
+        let n = len.next_power_of_two().max(32);
         if n > self.max_points {
             return Err("CUDA transform too large".into());
         }
         let api = &self.api;
         let current = api.enter(self.ctx)?;
-        let [roots_fn, unpack, forward, pointwise, inverse, reconstruct, fused] = self.kernels;
+        let [roots_fn, unpack, forward, pointwise, inverse, reconstruct, fused, pack] = self.kernels;
+        let count = packed_len(words);
+        let mut host = Vec::<u64>::with_capacity(count);
         // SAFETY: scalar arguments match the declarations in cuda.cu and
         // remain live until cuLaunchKernel copies them. Global sizes divide
         // exactly by their block sizes. The fused kernel always uses 256
@@ -364,21 +365,28 @@ impl Cuda {
                 h <<= 1;
             }
             launch(api, reconstruct, n, &mut [arg(&io), arg(&(n as u32))])?;
+            // Forward spectra are dead. Reuse their storage for packed limbs
+            // and one flag per thread, including padding to an eight-byte group.
+            let limit = coefficient_limit(x.len(), y.len());
+            launch(
+                api,
+                pack,
+                n / 4,
+                &mut [arg(&io), arg(&data), arg(&(words as u32)), arg(&limit)],
+            )?;
             api.check((api.record)(end, ptr::null_mut()), "cuEventRecord(end)")?;
-            self.host.resize(len, 0);
             api.check(
-                (api.download)(
-                    self.host.as_mut_ptr().cast(),
-                    io,
-                    size_of_val(&self.host[..]),
-                ),
+                (api.download)(host.as_mut_ptr().cast(), data, count * size_of::<u64>()),
                 "download product",
             )?;
+            // The synchronous call initialized exactly count u64s. An error
+            // above discards the empty Vec without exposing its allocation.
+            host.set_len(count);
             // The blocking download has completed all preceding stream work.
             api.check((api.elapsed)(&mut self.last_ms, begin, end), "cuEventElapsedTime")?;
         }
         drop(current);
-        crate::gpu::finish(&self.host, a, b)
+        Ok(host)
     }
 }
 
@@ -470,7 +478,8 @@ mod tests {
             let b = Natural::from_owned_limbs_asc((1..=ny).map(|i| i * 9173).collect());
             std::thread::scope(|s| {
                 s.spawn(|| {
-                    let value = driver.multiply(&a, &b).unwrap();
+                    let packed = driver.transfer(&a, &b).unwrap();
+                    let value = crate::gpu::finish(packed, &a, &b).unwrap();
                     assert_eq!(value, &a * &b);
                 });
             });

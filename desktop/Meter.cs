@@ -25,14 +25,14 @@ namespace PiForge
         double lo, hi, since, part, forecast, baseline;
         bool active;
 
-        internal Meter(long size, long start, bool check, double prior, long priorEnd)
+        internal Meter(long size, long start, bool check, double prior, long priorEnd, bool inRam = false, bool hasRoot = true)
         {
             Size = size;
             End = start + size;
             verify = check;
             // Reading a saved prefix reduces the series share, while final
             // arithmetic still scales with the entire end position.
-            seriesEnd = .13 + .20 * ((double)size / (start + size));
+            seriesEnd = !hasRoot ? .55 : inRam ? .33 : .13 + .20 * ((double)size / End);
             previous = priorEnd > 0 ? prior * Math.Pow((double)(start + size) / priorEnd, 1.12) : 0;
             forecast = previous;
             Points.Add(new Point(0, 0));

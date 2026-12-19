@@ -39,6 +39,12 @@ namespace PiForge
             d.Window.Height = 808;
             d.Root = Path.Combine(root, "PiForge");
             d.Refresh();
+            Check(d.Number == Constant.Pi && d.C("FastRam").IsChecked == true &&
+                d.T("Space").Text.Contains("RAM"), "New π sessions default to RAM");
+            Check(BatchSizing.Fits(10, 15, false, true) == 14 &&
+                BatchSizing.Fits(0, 25, true, true) == 22 &&
+                BatchSizing.Fits(Session.RamLimit - 5, 1000, false, true) == 5,
+                "RAM batch disk allowance accounts for output and switch to checkpoints");
             var fast = new BatchSizing();
             Check(fast.Next(10000000, 16820000000L, 10000000, Int64.MaxValue, false) == 20000000
                 && fast.Next(10000000, 48000000000L, 10000000, Int64.MaxValue, false) == 12500000,
@@ -184,6 +190,7 @@ namespace PiForge
             d.Box("Amount").Text = "31";
             d.Box("Offset").Text = "0";
             d.Picker.SelectedItem = DeviceChoice.Cpu;
+            d.C("FastRam").IsChecked = false;
             d.C("Verify").IsChecked = true;
             var watch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
             watch.Tick += delegate {
@@ -225,6 +232,7 @@ namespace PiForge
             d.Data.Dispose();
             d.Data = null;
             await d.Load(Path.Combine(folder,Session.Manifest));
+            Check(!d.Data.FastRam && d.C("FastRam").IsChecked == false, "Checkpoint mode survives reopening");
             Check(d.Data.TotalNs == combined && d.Data.MissingTimes == 0
                 && d.T("TotalElapsed").Text == Desktop.Clock(combined / 1e9), "Restored total and individual timings");
             Check(d.Data.Next == 81 && d.Data.Saved == 81 && d.Box("Amount").Text == "50"
@@ -311,6 +319,8 @@ namespace PiForge
             guard.Start();
             await d.Calculate();
             guard.Stop();
+            Check(d.Data.FastRam && !Directory.Exists(Path.Combine(d.Data.Folder, ".piforge-v2")),
+                "Fast RAM mode does not create a checkpoint folder");
             var adaptive = d.Data.History();
             Check(d.Data.Next == 109 && adaptive.Length == 5 && adaptive[4].Digits == 10 && adaptive[3].Digits == 20
                 && adaptive[2].Digits == 35 && adaptive[1].Digits == 35 && adaptive[0].Digits == 9,
@@ -348,10 +358,12 @@ namespace PiForge
                 oldTime = fixedSize.TimePath(fixedSize.FileAt(31));
                 corruptTime = fixedSize.TimePath(fixedSize.Last);
             }
+            // A genuine v3 manifest has no constant or memory-mode fields.
+            File.WriteAllText(legacy, "PiForge 3\n11\n31\n0\n6FA6C4E857089E8914B9E3EBB67754EBD75C1639431AD579BCD2E51F543CBAB6\n");
             File.Delete(oldTime);
             File.WriteAllText(corruptTime, "1000");
             using (var restored = Session.Open(legacy, CancellationToken.None)) {
-                Check(restored.Next == 53 && restored.Saved == 22, "Read earlier fixed-size sessions with an offset");
+                Check(restored.Number == Constant.Pi && !restored.FastRam && restored.Next == 53 && restored.Saved == 22, "Read earlier fixed-size sessions with an offset");
                 Check(restored.TotalNs == 0 && restored.MissingTimes == 2,
                     "Missing and corrupt timing records leave verified digits intact");
                 restored.SetSize(50);
@@ -376,6 +388,49 @@ namespace PiForge
                 try { other.Run(DeviceChoice.Cpu, null, line => {}, CancellationToken.None); } catch (IOException) {}
                 Check(other.TotalNs == savedTime && other.Batches == 1 && File.ReadAllText(other.FileAt(other.Next))=="existing", "No overwrite or false progress");
             }
+            d.B("New").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            d.SetPrefix(first);
+            d.C("Verify").IsChecked = true;
+            // A pinned GPU must have no effect on CPU-only constants.
+            d.SetDevices(cards);
+            d.Picker.SelectedIndex = 1;
+            foreach (var number in Constant.All) {
+                if (number == Constant.Pi) continue;
+                var button = d.U<System.Windows.Controls.RadioButton>("Select_" + number.Id);
+                button.IsChecked = true;
+                Check(d.Number == number && d.Prefix == null && d.C("Verify").IsChecked == false &&
+                    !d.Picker.IsEnabled && d.C("FastRam").IsChecked == true && !d.C("FastRam").IsEnabled &&
+                    d.T("Digits").Text.StartsWith(number.Reference.Substring(0,2)) &&
+                    d.T("PreviewTitle").Text.Contains(number.Label), number.Label + " isolated controls and preview");
+                d.Box("Offset").Text = "99999990";
+                d.Box("Amount").Text = "10";
+                Check(d.B("Run").IsEnabled, number.Id + " exact 100M boundary");
+                d.Box("Amount").Text = "11";
+                Check(!d.B("Run").IsEnabled, number.Id + " count limit includes skipped digits");
+                d.Box("Offset").Text = "0";
+                d.Box("Amount").Text = "60";
+                if (number.Id == "ln2") Snapshot(d, Path.Combine(previews,"constant.png"));
+                await d.Calculate();
+                Check(!button.IsEnabled && d.Data.Number == number && d.Meter.ComputeNs > 0 &&
+                    Path.GetFileName(d.Data.Last).StartsWith(number.Id + "-") &&
+                    File.ReadAllText(d.Data.Last) == number.Reference.Substring(0,62) + "\n",
+                    number.Label + " measured first batch matches 60 places");
+                string path = Path.Combine(d.Data.Folder, Session.Manifest);
+                d.B("New").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                d.U<System.Windows.Controls.RadioButton>("Select_pi").IsChecked = true;
+                await d.Load(path);
+                Check(button.IsChecked == true && d.Data.Number == number && d.Data.Saved == 60 &&
+                    d.T("Digits").Text.Replace(" ", "").Replace("\n", "") == number.Reference.Substring(2,60),
+                    number.Label + " reopen restores the correct constant and digits");
+                d.Box("Amount").Text = "40";
+                await d.Calculate();
+                Check(d.Data.Saved == 100 && File.ReadAllText(d.Data.Last) == number.Reference.Substring(62) + "\n",
+                    number.Label + " continuation completes all 100 known places");
+                d.B("New").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            }
+            d.U<System.Windows.Controls.RadioButton>("Select_pi").IsChecked = true;
+            Check(d.Picker.IsEnabled && d.Device.Id == cards[0].Id && d.T("PreviewTitle").Text.Contains("π"),
+                "Switching back to π restores GPU selection");
         }
 
         [STAThread]

@@ -1,14 +1,15 @@
-//! GPU-assisted fixed-point operations. Keep the integer quotient, remainder
+//! Parallel CPU and GPU-assisted fixed-point operations. Keep the integer quotient, remainder
 //! and decimal checks independent from the approximations used to find them.
 use crate::gpu::{self, Accelerator};
-use malachite_base::num::arithmetic::traits::SqrtRem;
+use malachite_base::num::arithmetic::traits::{ModPowerOf2Assign, SqrtRem};
 use malachite_nz::natural::Natural;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 type Device<'a> = Option<&'a Accelerator>;
 const BASE_BITS: u64 = 131_072;
-const LEAF_DIGITS: usize = 98_304;
+const LEAF_DIGITS: usize = 384;
+const PARALLEL_DIGITS: usize = 16_384;
 pub const MIN_DIGITS: u64 = 100_000;
 
 fn one() -> Natural {
@@ -20,14 +21,14 @@ fn bits(x: &Natural) -> u64 {
     a.last().map_or(0, |v| 64 * a.len() as u64 - u64::from(v.leading_zeros()))
 }
 
-fn pow10(d: u64, gpu: Device<'_>) -> Natural {
+fn pow5(d: u64, gpu: Device<'_>) -> Natural {
     use malachite_base::num::arithmetic::traits::Pow;
     if d <= 40_000 {
-        return Natural::from(10u8).pow(d);
+        return Natural::from(5u8).pow(d);
     }
-    let half = pow10(d / 2, gpu);
+    let half = pow5(d / 2, gpu);
     let square = gpu::multiply(gpu, &half, &half);
-    if d % 2 == 0 { square } else { square * Natural::from(10u8) }
+    if d % 2 == 0 { square } else { square * Natural::from(5u8) }
 }
 
 // Approximate 2^n / sqrt(f) from below. The exact integer remainder is
@@ -48,12 +49,19 @@ fn inverse_root(f: &Natural, n: u64, gpu: Device<'_>) -> Result<Natural, String>
 
 pub fn root(factor: u32, w: u64, gpu: Device<'_>) -> Result<(Natural, Natural), String> {
     let f = Natural::from(factor);
-    let scale = pow10(w, gpu);
-    let n = bits(&scale) + 64;
-    let v = inverse_root(&f, n, gpu)?;
-    let mut s = (gpu::multiply(gpu, &v, &scale) * &f) >> n;
+    // The omitted 2^w factor in 10^w is restored using exact shifts.
+    let scale = pow5(w, gpu);
+    let n = bits(&scale) + w + 64;
+    let prepare = || inverse_root(&f, n, gpu);
+    let radicand = || (gpu::multiply(gpu, &scale, &scale) * &f) << (2 * w);
+    let (v, radicand) = if (1_000_000..=150_000_000).contains(&w) {
+        rayon::join(prepare, radicand)
+    } else {
+        (prepare(), radicand())
+    };
+    let v = v?;
+    let mut s = (gpu::multiply(gpu, &v, &scale) * &f) >> (n - w);
     drop(v);
-    let radicand = gpu::multiply(gpu, &scale, &scale) * f;
     drop(scale);
     let square = gpu::multiply(gpu, &s, &s);
     if square > radicand {
@@ -139,61 +147,184 @@ pub fn divide(x: Natural, d: Natural, gpu: Device<'_>) -> Result<(Natural, Natur
     Ok((q, r, div.divisor))
 }
 
-// Reuse each power of ten and its reciprocal throughout a level. Leaves
-// convert independently on the CPU and write to disjoint output slices.
+// Scaled remainder tree. See https://www.numberworld.org/y-cruncher/internals/radix-conversion.html
+// The top integer split supplies a single reciprocal for both halves. After
+// normalizing them we only multiply by powers of five and shift. Descendants
+// share read-only powers and write disjoint parts of the final digit buffer.
+struct Scale {
+    five: Natural,
+    precision: u64,
+}
+
+impl Scale {
+    fn new(five: Natural, digits: usize) -> Self {
+        let precision = bits(&five) + digits as u64 + 32;
+        Self { five, precision }
+    }
+}
+
+// At n digits, represent a block X by Y / 2^p = (X + e) / 10^n where
+// 0 < e < 1. One ulp changes e by delta = 10^n/2^p in [2^-33,2^-32).
+// Divider::inv approximates 2^(2p) / 10^n from below to within 2 units:
+// the base case floors. At each Newton step the initial v differs from
+// 2^(n+m)/D by at most 4 (truncating D changes this by at most 4).
+// The new error is < 16*2^(n-2m) + 2^-7 + 1 < 2, including both floors.
+// Thus a half-unit bias here leaves e within 2^-30 of 1/2.
+fn normalize(x: Natural, div: &Divider, gpu: Device<'_>) -> Result<Natural, String> {
+    if x >= div.divisor {
+        return Err("decimal block overflow".into());
+    }
+    let centered = (x << 1u64) + one();
+    Ok(gpu::multiply(gpu, &centered, &div.inv) >> (div.b + 33))
+}
+
+// One multiply extracts the low half. If n=2k, Y*5^k / 2^(p-k) is
+// hi + (lo+e)/10^k. Truncating its fractional part to child precision
+// costs the low child < 2^-32 of its margin. For the high child, that
+// fraction is the new e. Round away from the nearer boundary by 128
+// child ulps, leaving at least 127 * 2^-33 on either side. Even 44
+// successive low branches (more than needed at 10T) preserve 0 < e < 1.
+// This also covers arbitrarily long runs of zeros or nines.
+fn halves(
+    y: Natural,
+    p: u64,
+    half: &Scale,
+    k: usize,
+    gpu: Device<'_>,
+) -> (Natural, Natural) {
+    let shift = p - half.precision;
+    let mut low = gpu::multiply(gpu, &y, &half.five) >> (shift - k as u64);
+    low.mod_power_of_2_assign(half.precision);
+    let mut high = y >> shift;
+    if bits(&low) == half.precision {
+        high -= Natural::from(128u8);
+    } else {
+        high += Natural::from(128u8);
+    }
+    (high, low)
+}
+
+// Left-align the binary fraction, then shift out up to 19 decimal places
+// per pass. The high carry is always less than the multiplier. No decimal
+// string allocation, big-integer division or floating point is needed.
+fn leaf(y: Natural, p: u64, out: &mut [u8]) -> Result<(), String> {
+    let words = p.div_ceil(64);
+    let mut limbs = (y << (words * 64 - p)).into_limbs_asc();
+    if limbs.len() > words as usize {
+        return Err("decimal fraction overflow".into());
+    }
+    limbs.resize(words as usize, 0);
+    for chunk in out.chunks_mut(19) {
+        let base = 10u64.pow(chunk.len() as u32) as u128;
+        let mut carry = 0u128;
+        for word in &mut limbs {
+            let product = (*word as u128) * base + carry;
+            *word = product as u64;
+            carry = product >> 64;
+        }
+        let mut value = carry as u64;
+        for digit in chunk.iter_mut().rev() {
+            *digit = b'0' + (value % 10) as u8;
+            value /= 10;
+        }
+    }
+    Ok(())
+}
+
 struct DecimalCount<'a> {
     done: &'a AtomicU64,
     first: usize,
     end: usize,
 }
 
+impl DecimalCount<'_> {
+    fn record(&self, pos: usize, len: usize) {
+        // Sibling blocks can finish out of order. Exclude integer, padding
+        // and guard positions from the running total.
+        let n = (pos + len).min(self.end).saturating_sub(pos.max(self.first));
+        self.done.fetch_add(n as u64, Ordering::Relaxed);
+    }
+}
+
 fn emit(
-    x: Natural,
+    y: Natural,
     out: &mut [u8],
-    tree: &[Divider],
+    tree: &[Scale],
     count: &DecimalCount<'_>,
     pos: usize,
     gpu: Device<'_>,
 ) -> Result<(), String> {
-    let Some((level, rest)) = tree.split_last() else {
-        let digits = x.to_string();
-        let offset = out.len().checked_sub(digits.len()).ok_or("decimal block overflow")?;
-        out[offset..].copy_from_slice(digits.as_bytes());
-        // Sibling blocks can finish out of order. Count just the requested
-        // fractional positions, excluding padding, integer part and guards.
-        let n = (pos + out.len()).min(count.end).saturating_sub(pos.max(count.first));
-        count.done.fetch_add(n as u64, Ordering::Relaxed);
+    let (node, rest) = tree.split_last().ok_or("missing decimal scale")?;
+    let Some(half) = rest.last() else {
+        leaf(y, node.precision, out)?;
+        count.record(pos, out.len());
         return Ok(());
     };
-    let (q, r) = level.split(x, gpu)?;
-    let (hi, lo) = out.split_at_mut(out.len() / 2);
-    let mid = pos + hi.len();
-    let (a, b) = rayon::join(
-        || emit(q, hi, rest, count, pos, gpu),
-        || emit(r, lo, rest, count, mid, gpu),
-    );
-    a?;
-    b
+    let k = out.len() / 2;
+    let (q, r) = halves(y, node.precision, half, k, gpu);
+    let (hi, lo) = out.split_at_mut(k);
+    if k < PARALLEL_DIGITS {
+        emit(q, hi, rest, count, pos, gpu)?;
+        emit(r, lo, rest, count, pos + k, gpu)
+    } else {
+        let (a, b) = rayon::join(
+            || emit(q, hi, rest, count, pos, gpu),
+            || emit(r, lo, rest, count, pos + k, gpu),
+        );
+        a?;
+        b
+    }
 }
 
 pub fn decimal(
     x: Natural, width: usize, gpu: Device<'_>, done: &AtomicU64,
     guard: usize, places: usize,
 ) -> Result<String, String> {
-    let leaves = width.div_ceil(LEAF_DIGITS).next_power_of_two();
-    let leaf = width.div_ceil(leaves);
-    let mut tree: Vec<Divider> = Vec::with_capacity(leaves.ilog2() as usize);
-    for _ in 0..leaves.ilog2() {
-        let p = match tree.last() {
-            Some(prev) => gpu::multiply(gpu, &prev.divisor, &prev.divisor),
-            None => pow10(leaf as u64, gpu),
-        };
-        tree.push(Divider::new(p, gpu)?);
+    use malachite_base::num::arithmetic::traits::Pow;
+
+    if width == 0 || guard > width || places > width - guard {
+        return Err("invalid decimal width".into());
     }
-    let mut buf = vec![b'0'; leaf * leaves];
+    let leaves = width.div_ceil(LEAF_DIGITS).next_power_of_two();
+    let leaf_width = width.div_ceil(leaves);
+    let mut buf = vec![b'0'; leaf_width * leaves];
     let end = buf.len() - guard;
     let count = DecimalCount { done, first: end - places, end };
-    emit(x, &mut buf, &tree, &count, 0, gpu)?;
+    if leaves == 1 {
+        let digits = x.to_string();
+        let offset = width.checked_sub(digits.len()).ok_or("decimal block overflow")?;
+        buf[offset..].copy_from_slice(digits.as_bytes());
+        count.record(0, width);
+    } else {
+        let levels = leaves.ilog2() as usize;
+        let mut tree = Vec::with_capacity(levels);
+        let initial = Natural::from(5u8).pow(leaf_width as u64);
+        tree.push(Scale::new(initial, leaf_width));
+        for i in 1..levels {
+            let prev = &tree[i - 1].five;
+            let five = gpu::multiply(gpu, prev, prev);
+            tree.push(Scale::new(five, leaf_width << i));
+        }
+        let k = buf.len() / 2;
+        let half = &tree[levels - 1];
+        let divisor = &half.five << (k as u64);
+        let div = if gpu.is_some() {
+            Divider::new(divisor, gpu)?
+        } else {
+            // Strip the exact power of two from the CPU division.
+            let b = half.precision - 32;
+            let inv = crate::cpu::quotient(one() << (2 * half.precision - k as u64), &half.five);
+            Divider { divisor, inv, b }
+        };
+        let (q, r) = div.split(x, gpu)?;
+        let (hi, lo) = buf.split_at_mut(k);
+        let (a, b) = rayon::join(
+            || emit(normalize(q, &div, gpu)?, hi, &tree, &count, 0, gpu),
+            || emit(normalize(r, &div, gpu)?, lo, &tree, &count, k, gpu),
+        );
+        a?;
+        b?;
+    }
     if done.load(Ordering::Relaxed) != places as u64 {
         return Err("decimal block count mismatch".into());
     }
@@ -243,5 +374,48 @@ mod tests {
         assert_eq!(decimal(x, width, None, &done, 16, width - 17).unwrap(), expected);
         assert_eq!(done.load(Ordering::Relaxed), (width - 17) as u64);
         assert!(decimal(Natural::from(100u8), 2, None, &AtomicU64::new(0), 0, 2).is_err());
+    }
+
+    #[test]
+    fn scaled_remainders_at_carries_and_halfway_boundaries() {
+        for width in [383usize, 384, 385, 768, 769, 12_289, 100_001] {
+            let mid = Natural::from(10u8).pow((width / 2) as u64);
+            let half = &mid >> 1u64;
+            let high = Natural::from(10u8).pow(width as u64);
+            for x in [
+                Natural::from(0u8),
+                one(),
+                &high - one(),
+                &mid - one(),
+                &mid + one(),
+                &mid + &half - one(),
+                &mid + &half,
+                &mid + &half + one(),
+            ] {
+                let expected = x.to_string();
+                let done = AtomicU64::new(0);
+                let result = decimal(x, width, None, &done, 13, width - 14).unwrap();
+                assert_eq!(result.len(), width);
+                assert_eq!(done.load(Ordering::Relaxed), (width - 14) as u64);
+                assert!(result.ends_with(&expected));
+                assert!(result.as_bytes()[..width - expected.len()].iter().all(|&b| b == b'0'));
+            }
+            assert!(decimal(high, width, None, &AtomicU64::new(0), 0, width).is_err());
+        }
+    }
+
+    #[test]
+    fn scaled_tree_random_decimal_round_trip() {
+        let mut seed = 17u64;
+        let digits: String = (0..123_457)
+            .map(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (b'0' + ((seed >> 32) % 10) as u8) as char
+            })
+            .collect();
+        let x = digits.parse::<Natural>().unwrap();
+        let done = AtomicU64::new(0);
+        let result = decimal(x, digits.len(), None, &done, 16, digits.len() - 16).unwrap();
+        assert_eq!(result, digits);
     }
 }

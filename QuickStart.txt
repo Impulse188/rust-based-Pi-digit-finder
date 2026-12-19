@@ -1,60 +1,68 @@
-PiForge Desktop 3.4  |  Windows x64
+PiForge Desktop 4.0  |  Windows x64
 
-Extract the entire ZIP, then open PiForge Desktop.exe.
-Keep piforge.exe in the same folder. It is the background Rust engine.
-No terminal or separate CUDA Toolkit is needed for the desktop app.
+Extract the full ZIP and open PiForge Desktop.exe. Keep piforge.exe and
+libgmp-10.dll beside it. The DLL accelerates CPU arithmetic. Without it,
+the Rust engine uses portable arithmetic. The GMP folder contains the
+GMP 6.3.0 source, build script, credits and GPL and LGPL license texts.
 
-1. Enter a batch size (for example 10M). Leave Start after at 0 to start
-   from the beginning, or choose Use file for an existing 3. prefix.
-2. Under Compute device, choose Auto, a detected GPU, or CPU only.
-   Extra verification repeats the calculation using a second formula.
+First calculation
+
+1. Choose π, e, ln(2) or ln(10) in the title bar.
+2. Enter Digits per batch, such as 10M. Leave Start after at zero to start
+   at the beginning. Enter 1M to skip one million decimal places.
 3. Choose a save location and click Start calculation.
 
-Auto tests GPU speed for larger calculations and can stay on the CPU.
-For a specific card, click Refresh and choose its model. Each entry lists
-a backend, device number and reported memory. A card can appear twice.
-Try CUDA first for NVIDIA. OpenCL also supports compatible dedicated AMD,
-Intel and NVIDIA cards. Install the graphics vendor's driver if needed.
-PiForge uses one selected GPU at a time. Small operations still use the CPU.
-If a selected device fails its checks, choose another device or Auto.
+The count excludes the integer part. The last digit is truncated.
+The natural logarithms and e run on CPU in RAM through decimal place 100M,
+including skipped digits. Choose New session to change constants.
 
-The large count and graph estimate batch progress. Converted counts decimal
-positions formatted so far. Total saved counts checked digits across batches.
-Digits/s estimates speed over the last three seconds. After saving, the app
-shows the verified batch average. Batch elapsed resets for each new batch.
-Total elapsed combines saved batches and the active run. It skips idle time
-and cancelled work. Click the Batch button for individual times and speeds.
-An asterisk marks missing timing data, including batches from older versions.
+Calculating π
 
-Timers automatically show ns, µs, ms, minutes and seconds or longer
-units. Batch elapsed includes file checks. After completion the ETA becomes
-Compute time for the calculation stages. It uses microseconds below 100 ms
-and nanoseconds below 1 microsecond. Hover for the count in nanoseconds.
+Fast RAM mode is on by default. It skips disk checkpoints through 1B
+places. Turn it off before starting to reuse series work across batches.
+Beyond 1B, PiForge switches to disk checkpoints automatically. Large
+offsets still require arithmetic to the full end position.
 
-Change Next batch size, then click Next batch. After a 10M batch, entering
-25M adds another 25M digits and brings the saved total to 35M.
-Continue automatically starts the next batch. During a run, type a new
-size and click Apply or press Enter. Presets queue immediately. An unfinished
-edit pauses automatic continuation when the current batch ends.
-Switch it off to finish the active batch. Stop now interrupts the calculation.
-Next batch or Resume calculation reuses completed checkpoints. Reopening a
-session restores the last completed size. Older fixed-size sessions work.
-After changing sizes, use PiForge 3.2 or later to reopen the session.
+For a 100M test, choose CPU only with Fast RAM mode on. Repeat in a new
+session with Auto or a selected GPU. Compare Compute time for arithmetic
+and Batch elapsed for the full run. Use the same verification settings.
 
-Adaptive sizing is optional. Turn it on to suggest a larger next batch.
-Turn on Continue automatically as well for hands-free calculation.
-Limits sets the maximum size (100M by default), growth threshold (60 seconds)
-and optional stopping position, including any skipped digits.
-A quick batch can grow by up to 2x. A slower batch keeps its size. The
-last batch can shrink to hit your target. Free workspace also limits growth.
-An applied manual count overrides one suggestion. Reopening resets the
-switches and limits. Re-enable adaptive sizing to use the last saved time.
+Auto tests GPU speed on larger jobs. Choose a model to require a dedicated
+card. Try CUDA for NVIDIA or OpenCL for compatible AMD, Intel and NVIDIA
+cards. The CPU can keep multiplying when the GPU queue fills. Refresh
+rescans devices. No separate CUDA Toolkit is required.
 
-Open folder shows the numbered text files. Each name gives the inclusive
-decimal positions it contains. Only the first batch starting at zero includes
-3.  A later batch contains only the new digits and a final line break.
-To continue later, use Open session and select session.piforge. Keep the
-whole session folder together. Use New session to change the starting point.
+Use file checks an existing decimal prefix beginning with 3. in the first
+batch. Extra verification computes π again with a second formula.
 
-Each successive batch uses more precision. Leave room for checkpoints
-and scratch files. Large offsets still require work up to the end position.
+Progress and timing
+
+The graph and large count estimate progress. Converted counts decimal
+positions formatted. Total saved counts checked digits across batches.
+Digits/s estimates speed over three seconds. After saving, it shows the
+verified batch average. Batch elapsed includes startup and file checks.
+Total elapsed adds saved batches and the active run, excluding idle time
+and cancelled work. Click Batch for individual times. An asterisk marks
+missing timing records. When the batch finishes, the ETA becomes Compute
+time. Timers adjust units automatically. Hover for nanoseconds.
+
+Continue and resume
+
+Enter the number of new places in Next batch size and click Next batch.
+For example, 10M followed by 25M saves 35M places. Turn on Continue
+automatically for repeated batches. While running, enter a new size and
+use Apply or Enter. Presets apply immediately. A pending edit pauses the
+next launch. Switch off automatic continuation to finish the active batch.
+Stop now interrupts it. Saved batches remain available.
+
+Adaptive sizing uses the last saved time to choose the next size. Limits
+sets a maximum batch size (default 100M), a growth threshold (60 seconds)
+and an optional stopping position including skipped digits. Quick batches
+can grow by up to 2x. Slow batches hold their size. The final batch can
+shrink to meet the target. A manual size overrides one suggestion.
+
+Open folder shows files named by constant and decimal positions. Only a
+file starting at position one includes the integer part and decimal point.
+Keep the whole folder. Use Open session and select session.piforge to
+check and resume. Version 4 opens earlier v3 sessions. Reopening turns
+off automatic continuation and adaptive sizing and resets their limits.

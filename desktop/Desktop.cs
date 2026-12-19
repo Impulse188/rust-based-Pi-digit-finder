@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,6 +18,7 @@ using System.Windows.Shell;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
+[assembly: AssemblyVersion("4.0.0.0")]
 [assembly: InternalsVisibleTo("Desktop.Tests")]
 namespace PiForge
 {
@@ -65,7 +67,11 @@ namespace PiForge
         long previousEnd;
         long target = 10000000;
         string currentStage = "Ready to calculate";
-        readonly string known;
+        internal Constant Number = Constant.Pi;
+        bool Pi { get { return Number == Constant.Pi; } }
+        long EndLimit { get { return Pi ? Session.Max : Session.OtherLimit; } }
+        long Stop { get { return Adaptive ? Math.Min(Plan.Stop, EndLimit) : EndLimit; } }
+        bool Ram(long end) { return C("FastRam").IsChecked == true && end <= Session.RamLimit; }
         static readonly CultureInfo En = CultureInfo.InvariantCulture;
         static readonly Brush Mint = ColorOf("#59E4C1"), Muted = ColorOf("#A1AEC4"),
             Pink = ColorOf("#FF9E9E"), Dark = ColorOf("#10201F"), Coral = ColorOf("#472730");
@@ -86,8 +92,21 @@ namespace PiForge
         {
             var asm = typeof(Desktop).Assembly;
             using (var stream = asm.GetManifestResourceStream("PiForge.UI")) Window = (Window)XamlReader.Load(stream);
-            using (var r = new StreamReader(asm.GetManifestResourceStream("PiForge.Reference")))
-                known = r.ReadToEnd().Trim().Substring(2, 100);
+            foreach (var item in Constant.All) {
+                U<RadioButton>("Select_" + item.Id).Checked += delegate {
+                    Number = item;
+                    if (Loading) return;
+                    if (Prefix != null) SetPrefix(null);
+                    if (!Pi) {
+                        C("Verify").IsChecked = false;
+                        C("FastRam").IsChecked = true;
+                    }
+                    previous = previousEnd = 0;
+                    PreviewReference();
+                    PickDevice(Device);
+                    Refresh();
+                };
+            }
             WindowChrome.SetWindowChrome(Window, new WindowChrome {
                 CaptionHeight = 57, GlassFrameThickness = new Thickness(0),
                 ResizeBorderThickness = new Thickness(6), CornerRadius = new CornerRadius(0),
@@ -181,7 +200,9 @@ namespace PiForge
                     var choice = BatchSizing.Parse(Box("MaxDigits").Text, Box("GrowSeconds").Text, Box("StopPosition").Text);
                     long start = Running && Meter != null ? Meter.End : Data == null ?
                         Session.Parse(Box("Offset").Text, true) : Data.Next;
-                    if (choice.Stop <= start && start < Session.Max)
+                    if (Box("StopPosition").Text.Trim().Length != 0 && choice.Stop > EndLimit)
+                        throw new FormatException("Maximum stopping position for " + Number.Label + " is 100M.");
+                    if (choice.Stop <= start && start < EndLimit)
                         throw new FormatException("Choose a stopping position beyond " + N(start) + ".");
                     Plan = choice;
                     Sizing.IsOpen = false;
@@ -206,6 +227,7 @@ namespace PiForge
             };
             Box("Offset").TextChanged += delegate { Refresh(); };
             C("Verify").Click += delegate { Refresh(); };
+            C("FastRam").Click += delegate { Refresh(); };
             C("Continuous").Checked += delegate { Hint(); };
             C("Continuous").Unchecked += delegate { Hint(); };
             Picker.SelectionChanged += delegate {
@@ -238,16 +260,18 @@ namespace PiForge
             double scale = Math.Min(1, Math.Min(width / 944, height / 640));
             U<Grid>("Surface").LayoutTransform = new ScaleTransform(scale, scale);
             height /= scale;
-            bool compact = height < 755;
-            bool shortView = height < 700;
+            bool compact = height < 780;
+            bool shortView = height < 725;
             U<Border>("ControlsCard").Padding = new Thickness(21, compact ? 13 : 20, 21, compact ? 13 : 20);
             B("Run").Margin = new Thickness(0, compact ? 10 : 18, 0, 0);
             U<StackPanel>("Heading").Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-            T("ContinueHint").Visibility = T("VerifyHint").Visibility = shortView ? Visibility.Collapsed : Visibility.Visible;
-            double gap = Math.Floor(Math.Min(22, Math.Max(4, (height - (shortView ? 607 : compact ? 647 : 697)) / (compact ? 8 : 9))));
+            T("ContinueHint").Visibility = shortView ? Visibility.Collapsed : Visibility.Visible;
+            T("VerifyHint").Visibility = shortView || !Pi ? Visibility.Collapsed : Visibility.Visible;
+            T("SaveLabel").Visibility = shortView ? Visibility.Collapsed : Visibility.Visible;
+            double gap = Math.Floor(Math.Min(22, Math.Max(4, (height - (shortView ? 610 : compact ? 672 : 722)) / (compact ? 9 : 10))));
             U<StackPanel>("Heading").Margin = new Thickness(0, 0, 0, gap);
             U<DockPanel>("StartLabel").Margin = new Thickness(0, gap, 0, 6);
-            U<StackPanel>("DeviceOptions").Margin = C("Continuous").Margin =
+            U<StackPanel>("DeviceOptions").Margin = C("Verify").Margin = C("Continuous").Margin =
                 U<Grid>("AdaptiveRow").Margin = new Thickness(0, gap, 0, 0);
             U<Border>("Rule1").Margin = U<Border>("Rule2").Margin = new Thickness(0, gap, 0, gap);
             var results = U<Grid>("Results").RowDefinitions;
@@ -287,12 +311,12 @@ namespace PiForge
             sizingMessage = null;
             if (Adaptive && !manualSize && !sizePending && Data != null && Data.LastSize > 0 &&
                 (Meter == null || Meter.Fraction == 1)) {
-                if (Data.Next >= Plan.Stop) {
+                if (Data.Next >= Stop) {
                     C("Continuous").IsChecked = false;
                 } else {
                     try {
                         long free = new DriveInfo(Path.GetPathRoot(Data.Folder)).AvailableFreeSpace;
-                        long next = Plan.Next(Data.LastSize, Data.LastNs, Data.Next, free, Data.Verify);
+                        long next = Math.Min(EndLimit - Data.Next, Plan.Next(Data.LastSize, Data.LastNs, Data.Next, free, Data.Verify, Data.FastRam));
                         if (next > 0) FillSize(next, true);
                         else sizingMessage = "Paused. Not enough estimated workspace.";
                     } catch (IOException) { sizingMessage = "Paused. Could not check free space."; }
@@ -314,8 +338,8 @@ namespace PiForge
         void Hint()
         {
             T("ContinueHint").Text = C("Continuous").IsChecked == true ?
-                (sizePending ? "Apply to continue automatically" : Adaptive && Plan.Stop < Session.Max ?
-                    "Stop at place " + BatchSizing.Count(Plan.Stop) : "Repeat until you switch this off") :
+                (sizePending ? "Apply to continue automatically" : Adaptive && Stop < Session.Max ?
+                    "Stop at place " + BatchSizing.Count(Stop) : "Repeat until you switch this off") :
                 "Stop after this batch";
         }
 
@@ -340,9 +364,10 @@ namespace PiForge
             ResetSizing();
             previous = previousEnd = 0;
             SetPrefix(null);
+            C("FastRam").IsChecked = true;
             C("Continuous").IsChecked = false;
             Hint();
-            Preview(known, false);
+            PreviewReference();
             PickDevice(Device);
             Refresh();
         }
@@ -403,7 +428,7 @@ namespace PiForge
                 else if (choice != DeviceChoice.Cpu && scanError != null) status = scanError;
                 else if (choice == DeviceChoice.Auto && gpuEntries == 0 && !scanning)
                     status = "No dedicated GPU detected  ·  Auto can use the CPU";
-                T("Backend").Text = status;
+                T("Backend").Text = Pi ? status : "CPU  ·  Parallel workers";
             }
         }
 
@@ -420,18 +445,26 @@ namespace PiForge
         {
             bool busy = Running || Loading, unlocked = !busy && Data == null;
             U<StackPanel>("FixedOptions").IsEnabled = unlocked;
+            U<Panel>("Constants").IsEnabled = unlocked;
+            B("UsePrefix").Visibility = Pi ? Visibility.Visible : Visibility.Collapsed;
+            C("Verify").Visibility = Pi ? Visibility.Visible : Visibility.Collapsed;
+            T("VerifyHint").Visibility = Pi ? T("ContinueHint").Visibility : Visibility.Collapsed;
+            C("FastRam").IsEnabled = Pi && unlocked;
+            C("FastRam").Content = Pi ? "Fast RAM mode" : "Fast RAM mode  ·  100M max";
             U<StackPanel>("SizeOptions").IsEnabled = !Loading;
             T("SizeTitle").Text = Data == null && !Running ? "Digits per batch" : "Next batch size";
             T("OffsetTitle").Text = Running ? "Next starts after" : "Start after";
             B("ApplySize").Visibility = sizePending ? Visibility.Visible : Visibility.Collapsed;
             Hint();
-            U<StackPanel>("DeviceOptions").IsEnabled = !busy;
+            U<StackPanel>("DeviceOptions").IsEnabled = Pi && !busy;
+            U<StackPanel>("DeviceOptions").Visibility = Pi ? Visibility.Visible : Visibility.Collapsed;
+            U<Border>("CpuNote").Visibility = Pi ? Visibility.Collapsed : Visibility.Visible;
             B("Browse").IsEnabled = C("Verify").IsEnabled = unlocked;
             B("New").IsEnabled = B("OpenSession").IsEnabled = !busy;
             C("Continuous").IsEnabled = !Loading;
             U<Grid>("AdaptiveRow").IsEnabled = !Loading;
             B("Limits").ToolTip = "Maximum " + N(Plan.Maximum) + " digits per batch. Grow below " +
-                Plan.GrowBelow + " s. Stop at place " + N(Plan.Stop) + ".";
+                Plan.GrowBelow + " s. Stop at place " + N(Math.Min(Plan.Stop, EndLimit)) + ".";
             string save = Data == null ? Root : Data.Folder;
             T("SaveName").Text = new DirectoryInfo(save).Name;
             B("Browse").ToolTip = B("OpenFolder").ToolTip = save;
@@ -441,21 +474,22 @@ namespace PiForge
                 size = Session.Parse(Box("Amount").Text, false);
                 long start = Running && Meter != null ? Meter.End :
                     Data == null ? Session.Parse(Box("Offset").Text, true) : Data.Next;
-                if (Adaptive && start >= Plan.Stop) {
+                if (Data != null && start >= Stop && start <= EndLimit) {
                     T("Space").Text = Running && Meter != null && Meter.Fraction < 1 ?
-                        "Final batch  ·  " + BatchSizing.Count(Plan.Stop) : "Target reached  ·  " + BatchSizing.Count(Plan.Stop);
+                        "Final batch  ·  " + BatchSizing.Count(Stop) : "Target reached  ·  " + BatchSizing.Count(Stop);
                     T("Space").Foreground = Mint;
                 } else {
                     bool waiting = Adaptive && Running && Meter != null && Meter.Fraction < 1 && !manualSize;
-                    if (Adaptive && !waiting && size > Plan.Limit(start))
+                    if (Adaptive && !waiting && size > Plan.Limit(start) && start < EndLimit)
                         throw new FormatException("Choose at most " + BatchSizing.Count(Plan.Limit(start)) + " or change Limits.");
                     if (sizingMessage != null) throw new FormatException(sizingMessage);
-                    if (!waiting && start > Session.Max - size) throw new FormatException("End position exceeds 10 trillion.");
+                    if (start >= EndLimit || (!waiting && start > EndLimit - size))
+                        throw new FormatException("End position exceeds " + BatchSizing.Count(EndLimit) + " digits.");
                     if (waiting) {
-                        T("Space").Text = "Next size after save  ·  Max " + BatchSizing.Count(Plan.Limit(start));
+                        T("Space").Text = "Next size after save  ·  Max " + BatchSizing.Count(Math.Min(Plan.Limit(start), EndLimit - start));
                         T("SizeTitle").Text = "Current size  ·  Adaptive";
                     } else {
-                        T("Space").Text = (Running ? "Next workspace  ·  " : "Est. workspace  ·  ") +
+                        T("Space").Text = (Ram(start + size) ? "Est. RAM  ·  " : "Est. disk workspace  ·  ") +
                             Bytes(BatchSizing.Workspace(start + size, C("Verify").IsChecked == true));
                         if (Adaptive && suggested) T("SizeTitle").Text = "Next batch size  ·  Adaptive";
                     }
@@ -472,11 +506,13 @@ namespace PiForge
             // Never relabel the active or completed graph with the next size.
             target = Meter != null ? Meter.Size : valid ? size : 0;
             foreach (Button btn in U<Panel>("Presets").Children) {
-                bool active = valid && size == Session.Parse((string)btn.Content, false);
+                long preset = Session.Parse((string)btn.Content, false);
+                btn.IsEnabled = preset <= EndLimit;
+                bool active = valid && size == preset;
                 btn.Background = active ? ColorOf("#25403F") : ColorOf("#202A39");
                 btn.Foreground = active ? Mint : Muted;
             }
-            B("Run").IsEnabled = (valid && Device != unavailable) || busy;
+            B("Run").IsEnabled = (valid && (!Pi || Device != unavailable)) || busy;
             B("Run").Background = busy ? Coral : Mint;
             B("Run").Foreground = busy ? Pink : Dark;
             T("RunIcon").Text = busy ? "\uE71A" : "\uE768";
@@ -485,12 +521,17 @@ namespace PiForge
             Render();
         }
 
+        void PreviewReference()
+        {
+            Preview(Number.Reference.Substring(2), false);
+        }
+
         void Preview(string digits, bool saved)
         {
-            T("PreviewTitle").Text = saved ? "Latest saved digits" : "First digits of π";
+            T("PreviewTitle").Text = saved ? "Latest saved digits" : "First digits of " + Number.Label;
             T("Range").Text = saved ? N(Data.Next - digits.Length + 1) + " – " + N(Data.Next) : "Reference";
             var text = new StringBuilder();
-            if (!saved) text.Append("3. ");
+            if (!saved) text.Append(Number.Reference.Substring(0, 2) + " ");
             for (int i = 0; i < digits.Length; i++) {
                 if (i > 0 && i % 50 == 0) text.Append(saved ? "\n" : "\n   ");
                 else if (i > 0 && i % 10 == 0) text.Append(' ');
@@ -542,6 +583,8 @@ namespace PiForge
                 var opened = await Task.Run(() => Session.Open(path, cancel.Token));
                 if (Data != null) Data.Dispose();
                 Data = opened;
+                U<RadioButton>("Select_" + Data.Number.Id).IsChecked = true;
+                C("FastRam").IsChecked = Data.FastRam;
                 ResetSizing();
                 SetPrefix(null);
                 C("Continuous").IsChecked = false;
@@ -549,11 +592,11 @@ namespace PiForge
                 FillSize(Data.Size, false);
                 Box("Offset").Text = Data.Next.ToString(En);
                 previous = previousEnd = 0;
-                if (Data.Last != null) Preview(Data.Preview(), true); else Preview(known, false);
-                currentStage = "Session ready  ·  Next digit " + N(Data.Next + 1);
+                if (Data.Last != null) Preview(Data.Preview(), true); else PreviewReference();
+                currentStage = Data.Next >= Data.EndLimit ? "Target reached" : "Session ready  ·  Next digit " + N(Data.Next + 1);
             } catch (OperationCanceledException) { currentStage = "Opening cancelled"; }
             catch (Exception ex) { currentStage = "Could not open session"; Error(ex); }
-            finally { Loading = false; FinishAction(); }
+            finally { Loading = false; PickDevice(Device); FinishAction(); }
         }
 
         void FinishAction()
@@ -564,16 +607,42 @@ namespace PiForge
             if (closing) Window.Close();
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct MemoryStatus
+        {
+            internal uint Length, Load;
+            internal ulong Physical, Available, PageFile, FreePageFile, Virtual, FreeVirtual, Extended;
+        }
+
+        [DllImport("kernel32.dll")]
+        static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+
+        bool ConfirmMemory(long end)
+        {
+            if (!Ram(end)) return true;
+            long estimate = BatchSizing.Workspace(end, C("Verify").IsChecked == true);
+            var status = new MemoryStatus { Length = (uint)Marshal.SizeOf(typeof(MemoryStatus)) };
+            if (!GlobalMemoryStatusEx(ref status) || (ulong)estimate <= status.Available) return true;
+            string help = Pi ? "Use smaller batches or start a new session with Fast RAM mode off." :
+                "Choose a smaller end position or free up memory.";
+            return MessageBox.Show(Window, "Estimated workspace at " + N(end) + " places is " + Bytes(estimate) +
+                ". Available RAM is " + Bytes((long)status.Available) + ". The calculation may slow down or fail. " +
+                help + "\n\nContinue anyway?", "PiForge memory estimate", MessageBoxButton.YesNo,
+                MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+        }
+
         internal async Task Calculate()
         {
-            if (Running || Loading || Device == unavailable || !B("Run").IsEnabled) return;
+            if (Running || Loading || (Pi && Device == unavailable) || !B("Run").IsEnabled) return;
             cancel = new CancellationTokenSource();
             var token = cancel.Token;
             Running = true;
             try {
-                if (Data == null) {
+                bool firstLaunch = Data == null;
+                if (firstLaunch) {
                     long size = Session.Parse(Box("Amount").Text, false), start = Session.Parse(Box("Offset").Text, true);
-                    Data = Session.Create(Root, size, start, C("Verify").IsChecked == true);
+                    if (!ConfirmMemory(start + size)) { C("Continuous").IsChecked = false; return; }
+                    Data = Session.Create(Root, size, start, C("Verify").IsChecked == true, Number, C("FastRam").IsChecked == true);
                 }
                 do {
                     token.ThrowIfCancellationRequested();
@@ -582,22 +651,28 @@ namespace PiForge
                     long nextSize;
                     try { nextSize = Session.Parse(Box("Amount").Text, false); }
                     catch (FormatException) { nextSize = 0; }
-                    if (sizePending || nextSize == 0 || Data.Next > Session.Max - nextSize ||
+                    if (sizePending || nextSize == 0 || Data.Next > Data.EndLimit - nextSize ||
                         (Adaptive && (nextSize > Plan.Limit(Data.Next) || sizingMessage != null))) {
                         C("Continuous").IsChecked = false;
                         break;
                     }
                     long free = new DriveInfo(Path.GetPathRoot(Data.Folder)).AvailableFreeSpace;
-                    if (Adaptive && nextSize > BatchSizing.Fits(Data.Next, free, Data.Verify)) {
+                    if (Adaptive && nextSize > BatchSizing.Fits(Data.Next, free, Data.Verify, Data.FastRam)) {
                         C("Continuous").IsChecked = false;
                         sizingMessage = "Paused. Check free space or lower the size.";
                         break;
                     }
+                    if (!firstLaunch && !ConfirmMemory(Data.Next + nextSize)) {
+                        C("Continuous").IsChecked = false;
+                        break;
+                    }
+                    firstLaunch = false;
                     manualSize = suggested = false;
                     Data.SetSize(nextSize);
                     if (free < Data.Bytes)
                         throw new IOException("Insufficient free space for the next file. Saved batches are intact.");
-                    var meter = new Meter(Data.Size, Data.Next, Data.Verify, previous, previousEnd) {
+                    var meter = new Meter(Data.Size, Data.Next, Data.Verify, previous, previousEnd,
+                        Data.InRam(Data.Next + Data.Size), Data.Number == Constant.Pi) {
                         PriorNs = Data.TotalNs, BatchNumber = Data.Batches + 1
                     };
                     Meter = meter;
@@ -621,10 +696,8 @@ namespace PiForge
                     if (History.IsOpen) RefreshHistory();
                     Box("Offset").Text = Data.Next.ToString(En);
                     Preview(Data.Preview(), true);
-                    if (Adaptive) {
-                        Suggest();
-                        if (Data.Next >= Plan.Stop) C("Continuous").IsChecked = false;
-                    } else Render();
+                    if (Adaptive) Suggest(); else Render();
+                    if (Data.Next >= Stop) C("Continuous").IsChecked = false;
                     if (C("Continuous").IsChecked != true || token.IsCancellationRequested) break;
                     // Yield to input and repaint even when batches finish instantly.
                     await Task.Delay(400);
@@ -718,6 +791,13 @@ namespace PiForge
                 "Saved batches only. Elapsed time includes verification and file output.";
         }
 
+        long EstimatedStart()
+        {
+            if (Data != null) return Data.Next;
+            try { return Session.Parse(Box("Offset").Text, true); }
+            catch (FormatException) { return 0; }
+        }
+
         void RenderClocks()
         {
             var m = Meter;
@@ -768,11 +848,12 @@ namespace PiForge
             T("Converted").Text = N(m == null ? 0 : m.Converted);
             T("Saved").Text = N(saved);
             T("Saved").ToolTip = N(saved) + " decimal places saved in this session";
-            if (m != null && (Running || Device != unavailable)) T("Backend").Text = m.Backend;
+            if (m != null && (Running || Device != unavailable)) T("Backend").Text = Pi ? m.Backend : "CPU  ·  Parallel workers";
             T("Converted").ToolTip = T("Converted").Text + " positions formatted in this batch";
             T("GPU").Text = m != null && m.Products > 0 ?
                 N(m.Products) + " GPU products" + (m.Milliseconds > 0 ? "   ·   " + m.Milliseconds.ToString("N1", En) + " ms CUDA" : "") :
-                "Checkpoints on   ·   " + Environment.ProcessorCount + " logical processors";
+                (Ram(m == null ? target + EstimatedStart() : m.End) ? "Fast RAM" : "Checkpoints on") +
+                "   ·   " + Environment.ProcessorCount + " logical processors";
             Draw();
         }
 

@@ -46,12 +46,17 @@ namespace PiForge
             return end * (verify ? 60L : 36L);
         }
 
-        internal static long Fits(long after, long free, bool verify)
+        internal static long Fits(long after, long free, bool verify, bool ram = false)
         {
             // Estimate the whole next precision plus its output and newline.
             // No credit for reusable checkpoints, whose sizes vary by stage.
             long used = Workspace(after, verify) + (after == 0 ? 3 : 1);
-            return free <= used ? 0 : (free - used) / (Workspace(1, verify) + 1);
+            long disk = free <= used ? 0 : (free - used) / (Workspace(1, verify) + 1);
+            if (!ram || after >= Session.RamLimit) return disk;
+            // RAM batches need only the new output on disk. Beyond 1B
+            // decimal places the π engine automatically uses checkpoints.
+            long output = free - (after == 0 ? 3 : 1);
+            return Math.Max(disk, Math.Min(Session.RamLimit - after, output));
         }
 
         internal long Limit(long after)
@@ -59,9 +64,9 @@ namespace PiForge
             return Math.Max(0, Math.Min(Maximum, Stop - after));
         }
 
-        internal long Next(long count, long elapsedNs, long after, long free, bool verify)
+        internal long Next(long count, long elapsedNs, long after, long free, bool verify, bool ram = false)
         {
-            long limit = Math.Min(Limit(after), Fits(after, free, verify));
+            long limit = Math.Min(Limit(after), Fits(after, free, verify, ram));
             if (limit == 0) return 0;
             // Avoid cutting a slow batch into smaller ones. Each extra batch
             // repeats work at full precision. Only hard limits can shrink it.
