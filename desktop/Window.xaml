@@ -105,7 +105,7 @@
                           VerticalAlignment="Center" HorizontalAlignment="Center" Stretch="Uniform" Width="22" Height="19"/>
                 </Border>
                 <TextBlock Text="PiForge" FontSize="21" FontWeight="SemiBold" Margin="11,0,0,1"/>
-                <TextBlock Text="3.3" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
+                <TextBlock Text="3.4" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button Name="OpenSession" Style="{StaticResource bare}" ToolTip="Choose a session.piforge file">
                         <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8E5;" Margin="0,0,8,0"/><TextBlock Text="Open session"/></StackPanel>
@@ -222,6 +222,15 @@
                         <TextBlock Name="VerifyHint" Text="Check with a second formula" Style="{StaticResource hint}" Margin="0,3,0,0"/>
                         <CheckBox Name="Continuous" Content="Continue automatically" ToolTip="Switch off at any time to finish this batch and stop"/>
                         <TextBlock Name="ContinueHint" Text="Stop after this batch" Style="{StaticResource hint}" Margin="0,3,0,0"/>
+                        <Grid Name="AdaptiveRow" Margin="0,12,0,0">
+                            <CheckBox Name="Adaptive" Content="Adaptive sizing" ToolTip="Use the last saved batch time to grow the next size by up to 2×. Turn on Continue automatically for unattended runs."/>
+                            <Button Name="Limits" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,48,0" Padding="4,1" Style="{StaticResource bare}" Foreground="{StaticResource Accent}" ToolTip="Set the maximum batch size, growth threshold and stopping position">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Limits"/>
+                                    <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" VerticalAlignment="Center" Margin="5,1,0,0"/>
+                                </StackPanel>
+                            </Button>
+                        </Grid>
                         <Border Name="Rule2" Height="1" Background="{StaticResource Edge}"/>
                         <TextBlock Text="Save location" Margin="0,0,0,8"/>
                         <Button Name="Browse" Height="38" HorizontalContentAlignment="Stretch">
@@ -316,6 +325,25 @@
                 </Border>
             </Grid>
         </Grid>
+        <Popup Name="Sizing" Placement="Right" StaysOpen="False" AllowsTransparency="True" HorizontalOffset="62" VerticalOffset="-214">
+            <Border Width="340" Padding="20" CornerRadius="12" Background="#192231" BorderBrush="#405063" BorderThickness="1">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,9">
+                        <Button Name="CancelLimits" DockPanel.Dock="Right" Style="{StaticResource bare}" Padding="5,2" Content="&#xE8BB;" FontFamily="Segoe MDL2 Assets" ToolTip="Close without saving"/>
+                        <TextBlock Text="Adaptive sizing" Style="{StaticResource section}"/>
+                    </DockPanel>
+                    <TextBlock Style="{StaticResource hint}" TextWrapping="Wrap" Text="Grow the next batch by up to 2× when a batch finishes quickly. Slower batches keep their size."/>
+                    <TextBlock Text="Maximum digits per batch" Margin="0,15,0,6"/>
+                    <TextBox Name="MaxDigits" AutomationProperties.Name="Maximum digits per batch"/>
+                    <TextBlock Text="Grow below (seconds)" Margin="0,12,0,6"/>
+                    <TextBox Name="GrowSeconds" AutomationProperties.Name="Grow below in seconds" ToolTip="Grow when the last batch took less time than this. This is not a deadline."/>
+                    <TextBlock Text="Stop at decimal place (optional)" Margin="0,12,0,6"/>
+                    <TextBox Name="StopPosition" AutomationProperties.Name="Stop at decimal place" ToolTip="Absolute position including any digits skipped at the start. Leave blank for the 10T limit."/>
+                    <TextBlock Name="LimitHint" Style="{StaticResource hint}" Margin="0,8,0,12" TextWrapping="Wrap" Text="The final batch can be smaller to reach this position exactly."/>
+                    <Button Name="SaveLimits" Content="Apply limits" Height="36" Background="{StaticResource Accent}" Foreground="#082720"/>
+                </StackPanel>
+            </Border>
+        </Popup>
         <Popup Name="History" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" HorizontalOffset="-378" VerticalOffset="6">
             <Border Width="484" Padding="16" CornerRadius="12" Background="#192231" BorderBrush="#38465B" BorderThickness="1">
                 <StackPanel>

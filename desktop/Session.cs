@@ -20,6 +20,7 @@ namespace PiForge
         internal readonly long Start;
         internal long Size { get; private set; }
         long lastSize;
+        internal long LastSize { get { return lastSize; } }
         internal readonly bool Verify;
         internal long Batches { get; private set; }
         internal long Saved { get; private set; }

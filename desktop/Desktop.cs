@@ -53,6 +53,14 @@ namespace PiForge
         readonly DispatcherTimer timer = new DispatcherTimer();
         CancellationTokenSource cancel;
         bool closing, asking, sizePending;
+        bool writingSize, manualSize, suggested;
+        string sizingMessage;
+        internal BatchSizing Plan = new BatchSizing();
+        bool Adaptive { get { return C("Adaptive").IsChecked == true; } }
+        internal System.Windows.Controls.Primitives.Popup Sizing
+        {
+            get { return U<System.Windows.Controls.Primitives.Popup>("Sizing"); }
+        }
         double previous;
         long previousEnd;
         long target = 10000000;
@@ -150,7 +158,43 @@ namespace PiForge
                 };
             }
             Box("Amount").TextChanged += delegate {
+                if (writingSize) return;
+                manualSize = true;
+                suggested = false;
+                sizingMessage = null;
                 sizePending = Running;
+                Refresh();
+            };
+            Sizing.PlacementTarget = B("Limits");
+            B("Limits").Click += delegate {
+                Box("MaxDigits").Text = BatchSizing.Count(Plan.Maximum);
+                Box("GrowSeconds").Text = Plan.GrowBelow.ToString(En);
+                Box("StopPosition").Text = Plan.Stop == Session.Max ? "" : BatchSizing.Count(Plan.Stop);
+                T("LimitHint").Text = "The last batch can be smaller to reach this position exactly. Include skipped digits.";
+                T("LimitHint").Foreground = Muted;
+                B("SaveLimits").Content = Adaptive ? "Apply limits" : "Apply and enable";
+                Sizing.IsOpen = true;
+            };
+            B("CancelLimits").Click += delegate { Sizing.IsOpen = false; };
+            B("SaveLimits").Click += delegate {
+                try {
+                    var choice = BatchSizing.Parse(Box("MaxDigits").Text, Box("GrowSeconds").Text, Box("StopPosition").Text);
+                    long start = Running && Meter != null ? Meter.End : Data == null ?
+                        Session.Parse(Box("Offset").Text, true) : Data.Next;
+                    if (choice.Stop <= start && start < Session.Max)
+                        throw new FormatException("Choose a stopping position beyond " + N(start) + ".");
+                    Plan = choice;
+                    Sizing.IsOpen = false;
+                    if (Adaptive) Suggest(); else C("Adaptive").IsChecked = true;
+                } catch (FormatException ex) {
+                    T("LimitHint").Text = ex.Message;
+                    T("LimitHint").Foreground = Pink;
+                }
+            };
+            C("Adaptive").Checked += delegate { Suggest(); };
+            C("Adaptive").Unchecked += delegate {
+                sizingMessage = null;
+                if (suggested && Data != null && Data.LastSize > 0) FillSize(Data.LastSize, false);
                 Refresh();
             };
             B("ApplySize").Click += delegate { ApplySize(); };
@@ -200,10 +244,11 @@ namespace PiForge
             B("Run").Margin = new Thickness(0, compact ? 10 : 18, 0, 0);
             U<StackPanel>("Heading").Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
             T("ContinueHint").Visibility = T("VerifyHint").Visibility = shortView ? Visibility.Collapsed : Visibility.Visible;
-            double gap = Math.Floor(Math.Min(22, Math.Max(6, (height - (shortView ? 585 : compact ? 625 : 675)) / (compact ? 7 : 8))));
+            double gap = Math.Floor(Math.Min(22, Math.Max(4, (height - (shortView ? 607 : compact ? 647 : 697)) / (compact ? 8 : 9))));
             U<StackPanel>("Heading").Margin = new Thickness(0, 0, 0, gap);
             U<DockPanel>("StartLabel").Margin = new Thickness(0, gap, 0, 6);
-            U<StackPanel>("DeviceOptions").Margin = C("Continuous").Margin = new Thickness(0, gap, 0, 0);
+            U<StackPanel>("DeviceOptions").Margin = C("Continuous").Margin =
+                U<Grid>("AdaptiveRow").Margin = new Thickness(0, gap, 0, 0);
             U<Border>("Rule1").Margin = U<Border>("Rule2").Margin = new Thickness(0, gap, 0, gap);
             var results = U<Grid>("Results").RowDefinitions;
             results[0].Height = new GridLength(compact ? 193 : 241);
@@ -217,8 +262,51 @@ namespace PiForge
             U<Panel>("Statistics").Margin = new Thickness(0, compact ? 10 : 18, 0, 0);
         }
 
+        void FillSize(long count, bool automatic)
+        {
+            writingSize = true;
+            try { Box("Amount").Text = automatic ? BatchSizing.Count(count) : count.ToString(En); }
+            finally { writingSize = false; }
+            manualSize = sizePending = false;
+            suggested = automatic;
+        }
+
+        void ResetSizing()
+        {
+            Sizing.IsOpen = false;
+            suggested = manualSize = sizePending = false;
+            sizingMessage = null;
+            Plan = new BatchSizing();
+            C("Adaptive").IsChecked = false;
+        }
+
+        // Recalculate only from a fully published batch. A queued manual
+        // edit is consumed once, and the following decision uses its timing.
+        void Suggest()
+        {
+            sizingMessage = null;
+            if (Adaptive && !manualSize && !sizePending && Data != null && Data.LastSize > 0 &&
+                (Meter == null || Meter.Fraction == 1)) {
+                if (Data.Next >= Plan.Stop) {
+                    C("Continuous").IsChecked = false;
+                } else {
+                    try {
+                        long free = new DriveInfo(Path.GetPathRoot(Data.Folder)).AvailableFreeSpace;
+                        long next = Plan.Next(Data.LastSize, Data.LastNs, Data.Next, free, Data.Verify);
+                        if (next > 0) FillSize(next, true);
+                        else sizingMessage = "Paused. Not enough estimated workspace.";
+                    } catch (IOException) { sizingMessage = "Paused. Could not check free space."; }
+                      catch (UnauthorizedAccessException) { sizingMessage = "Paused. Could not check free space."; }
+                    if (sizingMessage != null) C("Continuous").IsChecked = false;
+                }
+            }
+            Refresh();
+        }
+
         void ApplySize()
         {
+            manualSize = true;
+            suggested = false;
             if (!Running || B("ApplySize").IsEnabled) sizePending = false;
             Refresh();
         }
@@ -226,7 +314,8 @@ namespace PiForge
         void Hint()
         {
             T("ContinueHint").Text = C("Continuous").IsChecked == true ?
-                (sizePending ? "Apply to continue automatically" : "Repeat until you switch this off") :
+                (sizePending ? "Apply to continue automatically" : Adaptive && Plan.Stop < Session.Max ?
+                    "Stop at place " + BatchSizing.Count(Plan.Stop) : "Repeat until you switch this off") :
                 "Stop after this batch";
         }
 
@@ -248,6 +337,7 @@ namespace PiForge
             Meter = null;
             History.IsOpen = false;
             currentStage = "Ready to calculate";
+            ResetSizing();
             previous = previousEnd = 0;
             SetPrefix(null);
             C("Continuous").IsChecked = false;
@@ -339,6 +429,9 @@ namespace PiForge
             B("Browse").IsEnabled = C("Verify").IsEnabled = unlocked;
             B("New").IsEnabled = B("OpenSession").IsEnabled = !busy;
             C("Continuous").IsEnabled = !Loading;
+            U<Grid>("AdaptiveRow").IsEnabled = !Loading;
+            B("Limits").ToolTip = "Maximum " + N(Plan.Maximum) + " digits per batch. Grow below " +
+                Plan.GrowBelow + " s. Stop at place " + N(Plan.Stop) + ".";
             string save = Data == null ? Root : Data.Folder;
             T("SaveName").Text = new DirectoryInfo(save).Name;
             B("Browse").ToolTip = B("OpenFolder").ToolTip = save;
@@ -348,17 +441,33 @@ namespace PiForge
                 size = Session.Parse(Box("Amount").Text, false);
                 long start = Running && Meter != null ? Meter.End :
                     Data == null ? Session.Parse(Box("Offset").Text, true) : Data.Next;
-                if (start > Session.Max - size) throw new FormatException("End position exceeds 10 trillion.");
-                T("Space").Text = (Running ? "Next workspace  ·  " : "Est. workspace  ·  ") +
-                    Bytes((start + size) * (C("Verify").IsChecked == true ? 60L : 36L));
-                T("Space").Foreground = Muted;
-                valid = true;
+                if (Adaptive && start >= Plan.Stop) {
+                    T("Space").Text = Running && Meter != null && Meter.Fraction < 1 ?
+                        "Final batch  ·  " + BatchSizing.Count(Plan.Stop) : "Target reached  ·  " + BatchSizing.Count(Plan.Stop);
+                    T("Space").Foreground = Mint;
+                } else {
+                    bool waiting = Adaptive && Running && Meter != null && Meter.Fraction < 1 && !manualSize;
+                    if (Adaptive && !waiting && size > Plan.Limit(start))
+                        throw new FormatException("Choose at most " + BatchSizing.Count(Plan.Limit(start)) + " or change Limits.");
+                    if (sizingMessage != null) throw new FormatException(sizingMessage);
+                    if (!waiting && start > Session.Max - size) throw new FormatException("End position exceeds 10 trillion.");
+                    if (waiting) {
+                        T("Space").Text = "Next size after save  ·  Max " + BatchSizing.Count(Plan.Limit(start));
+                        T("SizeTitle").Text = "Current size  ·  Adaptive";
+                    } else {
+                        T("Space").Text = (Running ? "Next workspace  ·  " : "Est. workspace  ·  ") +
+                            Bytes(BatchSizing.Workspace(start + size, C("Verify").IsChecked == true));
+                        if (Adaptive && suggested) T("SizeTitle").Text = "Next batch size  ·  Adaptive";
+                    }
+                    T("Space").Foreground = Muted;
+                    valid = true;
+                }
             } catch (FormatException e) {
                 T("Space").Text = e.Message;
                 T("Space").Foreground = Pink;
             }
             B("ApplySize").IsEnabled = valid;
-            if (Running && !sizePending && valid && Meter != null && size != Meter.Size)
+            if (Running && manualSize && !sizePending && valid && Meter != null && size != Meter.Size)
                 T("SizeTitle").Text = "Next batch size  ·  Queued";
             // Never relabel the active or completed graph with the next size.
             target = Meter != null ? Meter.Size : valid ? size : 0;
@@ -433,10 +542,11 @@ namespace PiForge
                 var opened = await Task.Run(() => Session.Open(path, cancel.Token));
                 if (Data != null) Data.Dispose();
                 Data = opened;
+                ResetSizing();
                 SetPrefix(null);
                 C("Continuous").IsChecked = false;
                 C("Verify").IsChecked = Data.Verify;
-                Box("Amount").Text = Data.Size.ToString(En);
+                FillSize(Data.Size, false);
                 Box("Offset").Text = Data.Next.ToString(En);
                 previous = previousEnd = 0;
                 if (Data.Last != null) Preview(Data.Preview(), true); else Preview(known, false);
@@ -456,7 +566,7 @@ namespace PiForge
 
         internal async Task Calculate()
         {
-            if (Running || Loading || Device == unavailable) return;
+            if (Running || Loading || Device == unavailable || !B("Run").IsEnabled) return;
             cancel = new CancellationTokenSource();
             var token = cancel.Token;
             Running = true;
@@ -472,13 +582,20 @@ namespace PiForge
                     long nextSize;
                     try { nextSize = Session.Parse(Box("Amount").Text, false); }
                     catch (FormatException) { nextSize = 0; }
-                    if (sizePending || nextSize == 0 || Data.Next > Session.Max - nextSize) {
+                    if (sizePending || nextSize == 0 || Data.Next > Session.Max - nextSize ||
+                        (Adaptive && (nextSize > Plan.Limit(Data.Next) || sizingMessage != null))) {
                         C("Continuous").IsChecked = false;
                         break;
                     }
+                    long free = new DriveInfo(Path.GetPathRoot(Data.Folder)).AvailableFreeSpace;
+                    if (Adaptive && nextSize > BatchSizing.Fits(Data.Next, free, Data.Verify)) {
+                        C("Continuous").IsChecked = false;
+                        sizingMessage = "Paused. Check free space or lower the size.";
+                        break;
+                    }
+                    manualSize = suggested = false;
                     Data.SetSize(nextSize);
-                    var drive = new DriveInfo(Path.GetPathRoot(Data.Folder));
-                    if (drive.AvailableFreeSpace < Data.Bytes)
+                    if (free < Data.Bytes)
                         throw new IOException("Insufficient free space for the next file. Saved batches are intact.");
                     var meter = new Meter(Data.Size, Data.Next, Data.Verify, previous, previousEnd) {
                         PriorNs = Data.TotalNs, BatchNumber = Data.Batches + 1
@@ -504,11 +621,15 @@ namespace PiForge
                     if (History.IsOpen) RefreshHistory();
                     Box("Offset").Text = Data.Next.ToString(En);
                     Preview(Data.Preview(), true);
-                    Render();
+                    if (Adaptive) {
+                        Suggest();
+                        if (Data.Next >= Plan.Stop) C("Continuous").IsChecked = false;
+                    } else Render();
                     if (C("Continuous").IsChecked != true || token.IsCancellationRequested) break;
                     // Yield to input and repaint even when batches finish instantly.
                     await Task.Delay(400);
-                    while (asking) await Task.Delay(100);
+                    while ((asking || Sizing.IsOpen) && !token.IsCancellationRequested &&
+                        C("Continuous").IsChecked == true) await Task.Delay(100);
                 } while (C("Continuous").IsChecked == true && !token.IsCancellationRequested);
             } catch (OperationCanceledException) {
                 currentStage = "Stopped  ·  Saved batches retained";

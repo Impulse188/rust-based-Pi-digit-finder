@@ -1,4 +1,4 @@
-name: PiForge 3.3 Windows
+name: PiForge 3.4 Windows
 on:
   workflow_dispatch:
   push:
@@ -71,7 +71,7 @@ jobs:
           (Get-FileHash -Algorithm SHA256 "dist/PiForge Desktop.exe").Hash
       - uses: actions/upload-artifact@v6
         with:
-          name: PiForge-3.3-Windows-x64
+          name: PiForge-3.4-Windows-x64
           path: dist/
           if-no-files-found: error
 

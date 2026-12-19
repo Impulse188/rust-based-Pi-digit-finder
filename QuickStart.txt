@@ -1,4 +1,4 @@
-PiForge Desktop 3.3  |  Windows x64
+PiForge Desktop 3.4  |  Windows x64
 
 Extract the entire ZIP, then open PiForge Desktop.exe.
 Keep piforge.exe in the same folder. It is the background Rust engine.
@@ -33,13 +33,22 @@ and nanoseconds below 1 microsecond. Hover for the count in nanoseconds.
 
 Change Next batch size, then click Next batch. After a 10M batch, entering
 25M adds another 25M digits and brings the saved total to 35M.
-Continue automatically repeats the chosen size. During a run, type a new
+Continue automatically starts the next batch. During a run, type a new
 size and click Apply or press Enter. Presets queue immediately. An unfinished
 edit pauses automatic continuation when the current batch ends.
 Switch it off to finish the active batch. Stop now interrupts the calculation.
 Next batch or Resume calculation reuses completed checkpoints. Reopening a
 session restores the last completed size. Older fixed-size sessions work.
 After changing sizes, use PiForge 3.2 or later to reopen the session.
+
+Adaptive sizing is optional. Turn it on to suggest a larger next batch.
+Turn on Continue automatically as well for hands-free calculation.
+Limits sets the maximum size (100M by default), growth threshold (60 seconds)
+and optional stopping position, including any skipped digits.
+A quick batch can grow by up to 2x. A slower batch keeps its size. The
+last batch can shrink to hit your target. Free workspace also limits growth.
+An applied manual count overrides one suggestion. Reopening resets the
+switches and limits. Re-enable adaptive sizing to use the last saved time.
 
 Open folder shows the numbered text files. Each name gives the inclusive
 decimal positions it contains. Only the first batch starting at zero includes

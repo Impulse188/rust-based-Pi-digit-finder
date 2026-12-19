@@ -1,4 +1,4 @@
-# PiForge Desktop 3.3
+# PiForge Desktop 3.4
 
 Calculate π to a chosen number of decimal places with parallel CPU workers and optional CUDA or OpenCL acceleration. PiForge uses Chudnovsky binary splitting, exact integer arithmetic and an optional second calculation with Ramanujan's formula.
 
@@ -6,7 +6,7 @@ Calculate π to a chosen number of decimal places with parallel CPU workers and 
 
 ## Run on Windows
 
-1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-3.3-Windows-x64** under **Artifacts**.
+1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-3.4-Windows-x64** under **Artifacts**.
 2. Extract all files and open **PiForge Desktop.exe**. Keep **piforge.exe** beside it. The Windows app launches the Rust engine in the background.
 3. Choose **Digits per batch**. For example, enter `10M` to calculate ten million decimal places. Leave **Start after** at zero for a new expansion, enter a position like `1B`, or choose **Use file** for a decimal prefix. The latter checks the supplied digits in the first batch. A text file alone cannot skip series work.
 4. Under **Compute device**, choose **Auto**, a detected GPU or **CPU only**. Select **Extra verification** to check each batch using a second formula. Choose the parent folder under **Save location** and click **Start calculation**.
@@ -25,10 +25,22 @@ When a batch finishes, the ETA becomes **Compute time**. Below 100 ms, this read
 
 **Converted** counts fractional decimal positions formatted for the current batch. It can stay at zero until the final calculation stages. The parallel converter counts finished blocks even if they finish out of order. The single-step converter reports all positions together. **Total saved** counts only the files published in this session after verification. The initial preview is a static reference. Subsequent previews show up to 100 digits from the latest saved file. GPU runs report the active device and completed products along the bottom. CUDA also reports event time.
 
+### Adaptive sizing
+
+Start with any batch size within your limits. Turn on **Adaptive sizing** to fill in the next size after a successful save. Turn on **Continue automatically** as well to start each suggested batch without clicking **Next batch**. The two switches are independent. You can turn either off during a calculation.
+
+**Limits** lets you set the maximum digits per batch (default 100M), a growth threshold (default 60 seconds), and an optional absolute stopping position. After skipping 10M places, a stop at 100M allows 90M new digits. If the first batch would exceed a limit, lower its size or change the limit. PiForge shortens the last automatic batch to reach your target exactly.
+
+PiForge multiplies the last checked batch size by the growth threshold divided by the elapsed seconds, rounding down to whole digits. Growth is limited to 2×. For example, a 10M batch taking 20 seconds suggests 20M, and a 10M batch taking 48 seconds suggests 12.5M. At 60 seconds or more, or when timing data is missing, it holds the size steady. The threshold controls growth and cannot guarantee a completion time.
+
+Automatic suggestions also respect the 10T position limit and estimated free workspace for the entire next precision and output file. The estimate uses 36 bytes per place, or 60 with extra verification. Actual usage can vary. If there is too little space, automatic continuation pauses. The current batch and its checked files remain intact.
+
+An applied manual size within the limits overrides the next suggestion once. Growth then uses that batch’s measured time. On reopening, both switches start off and the limits return to their defaults. Enable adaptive sizing to use the last recorded time.
+
 ### Continue a calculation
 
 - Edit **Next batch size** and click **Next batch**. The value is the number of additional decimal places. After saving 10M, entering 25M computes places 10,000,001 through 35,000,000. The current graph always represents its own batch.
-- Turn on **Continue automatically** to repeat the selected size. While running, type a new count and click **Apply** or press **Enter**. A preset queues its value immediately. The change takes effect at the next batch boundary. If an edit is still pending when PiForge is ready to continue, it pauses so you can finish typing. Switch off automatic continuation to finish the active batch and stop. **Stop now** cancels unfinished work after confirmation.
+- Turn on **Continue automatically** to repeat the selected size or use adaptive suggestions. While running, type a new count and click **Apply** or press **Enter**. A preset queues its value immediately. The change takes effect at the next batch boundary. If an edit is still pending when PiForge is ready to continue, it pauses so you can finish typing. Switch off automatic continuation to finish the active batch and stop. **Stop now** cancels unfinished work after confirmation.
 - Each session has its own folder. Files are named by inclusive decimal positions. Starting at zero with a size of 10M produces digits 1–10,000,000 followed by 10,000,001–20,000,000. Only a file starting at position one includes the leading 3 and point. Every file ends with LF. Existing outputs are never overwritten.
 - Use **Open folder** to find the results. To resume after closing the app, use **Open session** and select `session.piforge`. PiForge validates SHA-256 checksums, lengths and file order before continuing. Retain the complete folder including `checks` and `.piforge-v2`. PiForge accepts previous fixed-size sessions and uses the last completed batch size as the default when you reopen. Keep using version 3.2 or later after changing sizes. Choose **New session** to change the starting point or verification mode.
 - Each batch reuses completed series checkpoints. Some calculations still scale with the full end position, so later batches may take longer. Workspace estimates exclude previous output files and are approximate. If the initial prefix file was selected but the first batch was interrupted, reopening uses the stored offset and arithmetic checkpoints. Select the prefix again in a new session if you need to verify that particular file.

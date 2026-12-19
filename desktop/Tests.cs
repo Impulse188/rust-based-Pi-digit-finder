@@ -39,6 +39,24 @@ namespace PiForge
             d.Window.Height = 808;
             d.Root = Path.Combine(root, "PiForge");
             d.Refresh();
+            var fast = new BatchSizing();
+            Check(fast.Next(10000000, 16820000000L, 10000000, Int64.MaxValue, false) == 20000000
+                && fast.Next(10000000, 48000000000L, 10000000, Int64.MaxValue, false) == 12500000,
+                "Adaptive sizing doubles fast runs and scales growth by measured time");
+            Check(fast.Next(75, 61000000000L, 1000, Int64.MaxValue, true) == 75
+                && fast.Next(75, 0, 1000, Int64.MaxValue, false) == 75,
+                "Slow or unmeasured runs keep their batch size");
+            Check(fast.Next(80000000, 100, 1000000000, Int64.MaxValue, false) == 100000000
+                && fast.Next(400, 100, Session.Max - 7, Int64.MaxValue, false) == 7
+                && fast.Next(400, 100, Session.Max, Int64.MaxValue, false) == 0,
+                "Adaptive cap and 10T boundary");
+            Check(fast.Next(100, 5000, 100, 250 * 36 + 151, false) == 150
+                && fast.Next(100, 5000, 100, 250 * 36 + 151, true) < 100
+                && fast.Next(100, 5000, 100, 100, false) == 0,
+                "Adaptive workspace budget accounts for precision, verification and output");
+            Check(BatchSizing.Parse("2B", "300", "3.14T").Next(100, 1000, 3140000000000L - 19, Int64.MaxValue, false) == 19,
+                "Absolute stopping position includes skipped places");
+            Check(!d.C("Adaptive").IsChecked.Value, "Adaptive sizing starts off");
             Check(d.T("TotalElapsed").Text == "00:00.000" && d.T("Speed").Text == "—", "Idle total and throughput");
             var rate = new Meter(1000, 9000, false, 0, 0);
             rate.Fraction = .25;
@@ -264,6 +282,63 @@ namespace PiForge
             Console.WriteLine("50 digits from zero: " + d.Meter.ComputeNs + " ns measured, "
                 + d.T("Eta").Text + " compute, " + d.T("Elapsed").Text + " full batch");
             Snapshot(d, Path.Combine(previews,"short.png"));
+            d.B("New").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            d.Box("Amount").Text = "10";
+            d.B("Limits").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            await Task.Delay(110);
+            Check(d.Sizing.IsOpen && d.Box("MaxDigits").Text == "100M" && d.Box("GrowSeconds").Text == "60",
+                "Adaptive limits popup shows defaults");
+            SnapshotView((FrameworkElement)d.Sizing.Child, Path.Combine(previews,"limits.png"));
+            d.Box("MaxDigits").Text = "35";
+            d.Box("GrowSeconds").Text = "0";
+            d.B("SaveLimits").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check(d.Sizing.IsOpen && d.Plan.Maximum == 100000000, "Reject invalid adaptive settings without applying a partial change");
+            d.Box("GrowSeconds").Text = "60";
+            d.Box("StopPosition").Text = "109";
+            d.B("SaveLimits").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check(!d.Sizing.IsOpen && d.C("Adaptive").IsChecked.Value && d.Box("Amount").Text == "10",
+                "First batch honors the typed count");
+            await d.Calculate();
+            Check(d.Data.Batches == 1 && d.Box("Amount").Text == "20" && d.Meter.Size == 10 &&
+                d.T("SizeTitle").Text.Contains("Adaptive"), "Manual continuation suggests a larger batch without starting it");
+            Snapshot(d, Path.Combine(previews,"adaptive.png"));
+            d.C("Adaptive").IsChecked = false;
+            Check(d.Box("Amount").Text == "10", "Turning off adaptive sizing restores the fixed count");
+            d.C("Adaptive").IsChecked = true;
+            d.C("Continuous").IsChecked = true;
+            var guard = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+            guard.Tick += delegate { if (d.Data.Batches > 5) d.C("Continuous").IsChecked = false; };
+            guard.Start();
+            await d.Calculate();
+            guard.Stop();
+            var adaptive = d.Data.History();
+            Check(d.Data.Next == 109 && adaptive.Length == 5 && adaptive[4].Digits == 10 && adaptive[3].Digits == 20
+                && adaptive[2].Digits == 35 && adaptive[1].Digits == 35 && adaptive[0].Digits == 9,
+                "Adaptive continuation follows 10, 20, 35, 35, 9 and lands at 109");
+            Check(!d.B("Run").IsEnabled && !d.C("Continuous").IsChecked.Value && d.T("Space").Text.Contains("Target reached"),
+                "Adaptive completion stops automatically at the exact target");
+            long offset = 0;
+            for (int i = adaptive.Length - 1; i >= 0; --i) {
+                long count = adaptive[i].Digits;
+                Check(File.ReadAllText(d.Data.FileAt(offset,count)) == (offset == 0 ? "3." : "") +
+                    known.Substring((int)offset + 2,(int)count) + "\n", "Adaptive digits verified after " + offset);
+                offset += count;
+            }
+            string adaptivePath = Path.Combine(d.Data.Folder, Session.Manifest);
+            d.Data.Dispose();
+            d.Data = null;
+            await d.Load(adaptivePath);
+            Check(d.Data.Next == 109 && !d.C("Adaptive").IsChecked.Value && !d.C("Continuous").IsChecked.Value,
+                "Adaptive session reopens with no unrequested computation");
+            d.C("Adaptive").IsChecked = true;
+            Check(d.Box("Amount").Text == "18", "Reopened session reuses recorded batch time");
+            var overriding = d.Calculate();
+            d.Box("Amount").Text = "13";
+            d.B("ApplySize").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            await overriding;
+            Check(d.Box("Amount").Text == "13" && d.Data.Next == 127, "Manual next batch overrides adaptive sizing once");
+            await d.Calculate();
+            Check(d.Data.Next == 140 && d.Box("Amount").Text == "26", "Automatic growth resumes after manual override");
             d.Data.Dispose();
             d.Data = null;
             string legacy, oldTime, corruptTime;
