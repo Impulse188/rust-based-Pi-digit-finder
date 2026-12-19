@@ -73,3 +73,8 @@ extern "C" __global__ void fused(const uint4 *data, uint2 *io, const uint4 *root
     io[i] = outputs[t];
     io[i + 256u] = outputs[t + 256u];
 }
+
+// Transfer packed results and byte flags instead of four coefficients per limb.
+extern "C" __global__ void pack_limbs(const Word *src, Word *dst, uint words, Word limit) {
+    exact::pack_limbs<>(src, dst, words, limit);
+}

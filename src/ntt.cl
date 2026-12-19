@@ -126,3 +126,40 @@ __kernel void reconstruct(__global uint2 *io, uint n) {
     v.y = (uint)(c >> 32);
     io[i] = v;
 }
+
+// Pack four base-65536 convolution coefficients into one 64-bit limb.
+// Write X_i = c[4i] + 2^16*c[4i+1] + ... = lo_i + 2^64*hi_i.
+// Each thread adds hi_{i-1} to lo_i. Only that addition's overflow
+// still needs to propagate across limbs. One byte per limb carries the
+// overflow bit or an error sentinel; all-zero runs are cheap on the CPU.
+// Both src and dst are sized for the full transform. Launch n/4 >= 8
+// threads so even the final partial group of eight flags is initialized.
+__kernel void pack_limbs(__global const ulong *src, __global ulong *dst,
+                         uint words, ulong limit) {
+    uint i = (uint)get_global_id(0);
+    __global unsigned char *flags = (__global unsigned char *)(dst + words);
+    if (i >= words) {
+        flags[i] = 0;
+        return;
+    }
+    uint j = i * 4u;
+    ulong a = src[j], b = src[j+1], c = src[j+2], d = src[j+3];
+    uint bad = (a > limit || b > limit || c > limit || d > limit);
+    ulong carry = 0;
+    if (i != 0u) {
+        carry = src[j-4] >> 16;
+        carry = (src[j-3] + carry) >> 16;
+        carry = (src[j-2] + carry) >> 16;
+        carry = (src[j-1] + carry) >> 16;
+    }
+    // Coefficients are below 2^57 and their incoming carries below 2^42.
+    b += a >> 16;
+    c += b >> 16;
+    if (i + 1u == words && (d != 0 || (c >> 16) >= 65536u)) bad = 1u;
+    d += c >> 16;
+    ulong lo = (a & 65535u) | ((b & 65535u) << 16) |
+               ((c & 65535u) << 32) | (d << 48);
+    ulong value = lo + carry;
+    dst[i] = value;
+    flags[i] = bad ? 2u : (value < lo);
+}
