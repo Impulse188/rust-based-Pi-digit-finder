@@ -50,10 +50,8 @@ jobs:
           rustup default stable
           rustc -Vv
           cargo -V
-      - name: Test both formulas and the ten-million-place conversion
+      - name: Build the release worker and Rust test binaries
         if: steps.engine.outputs.cache-hit != 'true'
-        env:
-          PIFORGE_REQUIRE_GMP: "1"
         shell: pwsh
         run: |
           cargo test --locked --release --no-run
@@ -63,11 +61,7 @@ jobs:
             Write-Host "Staging GMP in $($_.DirectoryName)"
             Copy-Item native-out/libgmp-10.dll -Destination $_.DirectoryName -Force
           }
-          cargo test --locked --release -- --include-ignored
-          if ($LASTEXITCODE) { throw "Rust tests failed" }
-      - name: Build optimized Windows executable
-        if: steps.engine.outputs.cache-hit != 'true'
-        run: cargo build --release --locked
+          if (!(Test-Path target/release/piforge.exe)) { cargo build --release --locked }
       - name: Compile the native desktop app and test real batches
         shell: pwsh
         timeout-minutes: 4
@@ -79,6 +73,20 @@ jobs:
           path: previews/*.png
           retention-days: 2
           if-no-files-found: ignore
+      - name: Check CPU, GPU and arithmetic units
+        if: steps.engine.outputs.cache-hit != 'true'
+        env:
+          PIFORGE_REQUIRE_GMP: "1"
+        timeout-minutes: 4
+        run: cargo test --locked --release --bin piforge -- --nocapture
+      - name: Compare release CLI and additional constants with directed MPFR
+        if: steps.engine.outputs.cache-hit != 'true'
+        timeout-minutes: 4
+        run: cargo test --locked --release --test cli -- --include-ignored --nocapture
+      - name: Check the simulated GPU at ten million places
+        if: steps.engine.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        run: cargo test --locked --release --bin piforge -- --ignored --nocapture
       - name: Verify the release executable against MPFR
         shell: pwsh
         run: |

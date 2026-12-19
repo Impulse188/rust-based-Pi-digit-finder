@@ -1,9 +1,6 @@
 name: Compare PiForge CPU releases
 on:
   workflow_dispatch:
-  push:
-    branches: [v2]
-    paths: ['.github/workflows/benchmark.yml']
 permissions:
   contents: read
 jobs:
@@ -42,4 +39,4 @@ jobs:
         run: |
           /usr/bin/time -f "current 100M elapsed %e s, peak %M KiB" ./current/piforge 100m --cpu -o pi-100m.txt
           test "$(wc -c < pi-100m.txt)" -eq 100000003
-          sha256sum pi-100m.txt
+          echo "80d35f8d6792171abe08f789d6a7815a0c251603426a170df6f59f37748fc474  pi-100m.txt" | sha256sum -c -

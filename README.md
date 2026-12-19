@@ -105,6 +105,24 @@ Double-click **Benchmark 100M.cmd** in the extracted Windows folder. With a comp
 
 For repeatable laptop results, connect AC power, use the same power mode and close other heavy workloads. Run the benchmark three times and compare median times. The benchmark includes conversion to decimal and built-in arithmetic checks. It excludes GPU calibration, program startup, a second independent formula and file output. Use a fresh session with zero skipped digits when comparing with the desktop app. A continuation at 100M plus an additional 100M is a 200M-precision calculation.
 
+### Measured CPU results
+
+The [comparison run](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/runs/50476725686) used one Linux runner with two AMD EPYC 7763 virtual CPUs. Both versions used the same Rust toolchain, release builds, two workers, RAM mode and the built-in checks. Each 10M run followed a 100k warm-up. Times are single wall-clock observations including conversion, writing and file readback. Peak memory is maximum resident set size reported by GNU time.
+
+| Version | Places of π | Elapsed | Peak resident memory |
+|---|---:|---:|---:|
+| 3.4 | 10M | 70.24 s | 252.2 MiB |
+| 4.0 | 10M | 6.20 s | 105.2 MiB |
+| 4.0 | 100M | 97.59 s | 1,053.5 MiB |
+
+At 10M, 4.0 was 11.3× as fast with about 58% less peak resident memory. Both output files matched each other byte for byte and matched the MPFR digest. Only 4.0 was measured at 100M. These numbers describe this runner. Use the included benchmark for the CPU and CUDA comparison on your computer.
+
+The 100M file contains 100,000,003 bytes. Its SHA-256 matched a separate computation using MPFR 4.2.2, with lower and upper bounds giving identical truncated digits. The [manual benchmark](.github/workflows/benchmark.yml) checks this digest. To regenerate it, run the following from `reference/` on Linux with libmpfr.so.6.
+
+```sh
+python3 -c 'from generate import exact, sha256; print(sha256(b"3."+exact(100000000)[1:]+bytes([10])).hexdigest())'
+```
+
 ### What changed in 4.0
 
 PiForge removes predictable exact factors before multiplying, keeps powers of two as shifts and overlaps the square root with independent series work. CPU workers also share the modular checks. Decimal conversion uses a parallel scaled remainder tree with a shared reciprocal at the top. The GPU now returns packed limbs and carry flags, which reduces the return payload by about 72% for large products. Timing and verification cover the full calculation. Actual speed depends on the workload and the hardware.
@@ -170,7 +188,7 @@ b50ea720602439dcb8a56265b75fadfa4d0a0fbd46d9705693dde14b8a053fb0
 
 You can confirm it in PowerShell with `Get-FileHash .\pi-1000000.txt -Algorithm SHA256`.
 
-The π input ceiling is 10 trillion total decimal places including offsets. CI checks up to 10 million against MPFR. Physical capacity and completion times at larger scales depend on your hardware.
+The π input ceiling is 10 trillion total decimal places including offsets. Routine CI checks 10 million places against MPFR. The separate CPU benchmark checks 100 million places. Physical capacity and completion times at larger scales depend on your hardware.
 
 ## Build from source
 
