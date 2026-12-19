@@ -1,6 +1,9 @@
 name: Compare PiForge CPU releases
 on:
   workflow_dispatch:
+  push:
+    branches: [v2]
+    paths: [".github/workflows/benchmark.yml"]
 permissions:
   contents: read
 jobs:
@@ -16,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
           path: previous
-          ref: bf2d89847be9e769c48bf1f4c1b6953c3d8630cf
+          ref: f25fd60692e7e134d9785c462b991e2e905a06f8
       - name: Build both releases with the same Rust toolchain
         run: |
           rustc -Vv

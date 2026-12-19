@@ -224,10 +224,18 @@ pub(crate) fn scaled_series(
     got: &Triple,
     factor: R,
 ) -> Result<SumCheck, String> {
+    scaled_terminal(f, n, got, factor, R::big(&got.p))
+}
+
+// The terminal spine can keep the multiplier modulo both audit primes.
+// The exact quotient only needs Q and T. Validate all three independently.
+pub(crate) fn scaled_terminal(
+    f: Formula, n: u64, got: &Triple, factor: R, p: R,
+) -> Result<SumCheck, String> {
     if n == 0 || factor.0 == 0 || factor.1 == 0 {
         return Err("invalid series length or cancellation factor".into());
     }
-    let read = || (R::big(&got.p), R::big(&got.q), R::big(&got.t));
+    let read = || (p, R::big(&got.q), R::big(&got.t));
     let (expected, (p, q, t)) = if n <= SERIES_BLOCK {
         (expected_series(f, n), read())
     } else {

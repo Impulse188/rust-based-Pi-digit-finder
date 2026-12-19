@@ -32,7 +32,7 @@ fn pow5(d: u64, gpu: Device<'_>) -> Natural {
 }
 
 // Approximate 2^n / sqrt(f) from below. The exact integer remainder is
-// checked before this result can be used. Only f = 10005 is used for pi.
+// checked before this result can be used. The factors 10005 and 200 cover both formulas.
 fn inverse_root(f: &Natural, n: u64, gpu: Device<'_>) -> Result<Natural, String> {
     if n <= BASE_BITS {
         return Ok(((one() << (2 * n)) / f).sqrt_rem().0);
@@ -40,11 +40,15 @@ fn inverse_root(f: &Natural, n: u64, gpu: Device<'_>) -> Result<Natural, String>
     let m = n.div_ceil(2) + 16;
     let v = inverse_root(f, m, gpu)?;
     let square = gpu::multiply(gpu, &v, &v) * f;
-    let three = Natural::from(3u8) << (2 * m);
-    if square >= three {
+    // Newton's update from below stays below the inverse square root.
+    // Split off v*2^(n-m), so only the small residual multiplies v.
+    let unit = one() << (2 * m);
+    if square > unit {
         return Err("inverse square root iteration out of range".into());
     }
-    Ok(gpu::multiply(gpu, &v, &(three - square)) >> (3 * m + 1 - n))
+    let delta = unit - square;
+    let adjustment = gpu::multiply(gpu, &v, &delta) >> (3 * m + 1 - n);
+    Ok((v << (n - m)) + adjustment)
 }
 
 pub fn root(factor: u32, w: u64, gpu: Device<'_>) -> Result<(Natural, Natural), String> {
@@ -54,27 +58,30 @@ pub fn root(factor: u32, w: u64, gpu: Device<'_>) -> Result<(Natural, Natural), 
     let n = bits(&scale) + w + 64;
     let prepare = || inverse_root(&f, n, gpu);
     let radicand = || (gpu::multiply(gpu, &scale, &scale) * &f) << (2 * w);
-    let (v, radicand) = if (1_000_000..=150_000_000).contains(&w) {
-        rayon::join(prepare, radicand)
-    } else {
-        (prepare(), radicand())
+    let estimate = || -> Result<Natural, String> {
+        let v = prepare()?;
+        Ok((gpu::multiply(gpu, &v, &scale) * &f) >> (n - w))
     };
-    let v = v?;
-    let mut s = (gpu::multiply(gpu, &v, &scale) * &f) >> (n - w);
-    drop(v);
+    let (estimate, radicand) = if (1_000_000..=150_000_000).contains(&w) {
+        rayon::join(estimate, radicand)
+    } else {
+        // Release the inverse and its product before forming the radicand.
+        (estimate(), radicand())
+    };
+    let mut s = estimate?;
     drop(scale);
     let square = gpu::multiply(gpu, &s, &s);
     if square > radicand {
         return Err("square root estimate too high".into());
     }
     let mut r = radicand - square;
-    let step = (&s << 1u64) + one();
-    if r >= step {
-        r -= step;
+    let twice = &s << 1u64;
+    if r > twice {
+        r -= twice + one();
         s += one();
-    }
-    if r > (&s << 1u64) {
-        return Err("square root correction failed".into());
+        if r > (&s << 1u64) {
+            return Err("square root correction failed".into());
+        }
     }
     Ok((s, r))
 }
@@ -89,12 +96,29 @@ fn reciprocal(d: &Natural, n: u64, gpu: Device<'_>) -> Result<Natural, String> {
     let m = n.div_ceil(2) + 16;
     let v = reciprocal(&(d >> (n - m)), m, gpu)?;
     let dv = gpu::multiply(gpu, d, &v);
-    let twice = one() << (n + m + 1);
-    if dv >= twice {
+    // Separate the exactly representable v*2^(n-m). The signed
+    // correction is about half as wide as the unseparated update.
+    let unit = one() << (n + m);
+    let subtract = dv > unit;
+    let delta = if subtract { dv - &unit } else { &unit - dv };
+    if delta >= unit {
         return Err("reciprocal iteration out of range".into());
     }
-    let correction = (twice - dv) >> (m - 8);
-    Ok(gpu::multiply(gpu, &v, &correction) >> (m + 8))
+    drop(unit);
+    // A negative update must round both its shifts down, i.e. ceil the
+    // magnitude twice. For positive a, ceil(a/2^b)=1+((a-1)>>b).
+    let shift = |a: Natural, b: u64| {
+        if subtract { ((a - one()) >> b) + one() } else { a >> b }
+    };
+    let correction = shift(delta, m - 8);
+    let adjustment = shift(gpu::multiply(gpu, &v, &correction), m + 8);
+    let base = v << (n - m);
+    if subtract {
+        if adjustment > base { return Err("reciprocal underflow".into()); }
+        Ok(base - adjustment)
+    } else {
+        Ok(base + adjustment)
+    }
 }
 
 struct Divider {
@@ -116,6 +140,13 @@ impl Divider {
     // Dividend < 2^(2b). Truncating to the high b+64 bits keeps 64
     // guard bits. A candidate is accepted only if x = q*d+r and 0 <= r < d.
     fn split(&self, x: Natural, gpu: Device<'_>) -> Result<(Natural, Natural), String> {
+        self.split_inner(x, gpu, &self.divisor, 0)
+    }
+
+    // For the decimal divisor 10^k, multiply only by 5^k and shift by k.
+    fn split_inner(
+        &self, x: Natural, gpu: Device<'_>, odd: &Natural, shift: u64,
+    ) -> Result<(Natural, Natural), String> {
         if x < self.divisor {
             return Ok((Natural::from(0u8), x));
         }
@@ -125,7 +156,7 @@ impl Divider {
         let top = &x >> (self.b - 64);
         let mut q = gpu::multiply(gpu, &top, &self.inv) >> (self.b + 128);
         drop(top);
-        let product = gpu::multiply(gpu, &q, &self.divisor);
+        let product = gpu::multiply(gpu, &q, odd) << shift;
         if product > x {
             return Err("quotient estimate too high".into());
         }
@@ -186,16 +217,19 @@ fn normalize(x: Natural, div: &Divider, gpu: Device<'_>) -> Result<Natural, Stri
 // successive low branches (more than needed at 10T) preserve 0 < e < 1.
 // This also covers arbitrarily long runs of zeros or nines.
 fn halves(
-    y: Natural,
+    mut y: Natural,
     p: u64,
     half: &Scale,
     k: usize,
     gpu: Device<'_>,
 ) -> (Natural, Natural) {
     let shift = p - half.precision;
+    let mut high = &y >> shift;
+    // Any multiple of 2^(p-k) contributes a multiple of 2^half.precision
+    // after the shift, so it cannot change this low half or its rounding bit.
+    y.mod_power_of_2_assign(p - k as u64);
     let mut low = gpu::multiply(gpu, &y, &half.five) >> (shift - k as u64);
     low.mod_power_of_2_assign(half.precision);
-    let mut high = y >> shift;
     if bits(&low) == half.precision {
         high -= Natural::from(128u8);
     } else {
@@ -232,6 +266,7 @@ fn leaf(y: Natural, p: u64, out: &mut [u8]) -> Result<(), String> {
 }
 
 struct DecimalCount<'a> {
+    leaf: usize,
     done: &'a AtomicU64,
     first: usize,
     end: usize,
@@ -246,30 +281,45 @@ impl DecimalCount<'_> {
     }
 }
 
+// The scale tree is padded on the left to give equal-sized children.
+// Keep that padding virtual so 10B-place jobs never have to move their
+// entire output string. Discarded positions must still be exactly zero.
 fn emit(
     y: Natural,
     out: &mut [u8],
-    tree: &[Scale],
+    precision: u64,
+    rest: &[Scale],
     count: &DecimalCount<'_>,
     pos: usize,
     gpu: Device<'_>,
 ) -> Result<(), String> {
-    let (node, rest) = tree.split_last().ok_or("missing decimal scale")?;
-    let Some(half) = rest.last() else {
-        leaf(y, node.precision, out)?;
+    let Some((half, next)) = rest.split_last() else {
+        let width = count.leaf;
+        if out.len() < width {
+            let mut full = [0u8; LEAF_DIGITS];
+            leaf(y, precision, &mut full[..width])?;
+            let skip = width - out.len();
+            if full[..skip].iter().any(|&b| b != b'0') {
+                return Err("nonzero decimal padding".into());
+            }
+            out.copy_from_slice(&full[skip..width]);
+        } else {
+            leaf(y, precision, out)?;
+        }
         count.record(pos, out.len());
         return Ok(());
     };
-    let k = out.len() / 2;
-    let (q, r) = halves(y, node.precision, half, k, gpu);
-    let (hi, lo) = out.split_at_mut(k);
+    let k = count.leaf << next.len();
+    let (q, r) = halves(y, precision, half, k, gpu);
+    let visible = out.len().saturating_sub(k);
+    let (hi, lo) = out.split_at_mut(visible);
     if k < PARALLEL_DIGITS {
-        emit(q, hi, rest, count, pos, gpu)?;
-        emit(r, lo, rest, count, pos + k, gpu)
+        emit(q, hi, half.precision, next, count, pos, gpu)?;
+        emit(r, lo, half.precision, next, count, pos + visible, gpu)
     } else {
         let (a, b) = rayon::join(
-            || emit(q, hi, rest, count, pos, gpu),
-            || emit(r, lo, rest, count, pos + k, gpu),
+            || emit(q, hi, half.precision, next, count, pos, gpu),
+            || emit(r, lo, half.precision, next, count, pos + visible, gpu),
         );
         a?;
         b
@@ -287,10 +337,11 @@ pub fn decimal(
     }
     let leaves = width.div_ceil(LEAF_DIGITS).next_power_of_two();
     let leaf_width = width.div_ceil(leaves);
-    let mut buf = vec![b'0'; leaf_width * leaves];
-    let end = buf.len() - guard;
-    let count = DecimalCount { done, first: end - places, end };
+    let end = width - guard;
+    let count = DecimalCount { leaf: leaf_width, done, first: end - places, end };
+    let mut buf;
     if leaves == 1 {
+        buf = vec![b'0'; width];
         let digits = x.to_string();
         let offset = width.checked_sub(digits.len()).ok_or("decimal block overflow")?;
         buf[offset..].copy_from_slice(digits.as_bytes());
@@ -305,36 +356,43 @@ pub fn decimal(
             let five = gpu::multiply(gpu, prev, prev);
             tree.push(Scale::new(five, leaf_width << i));
         }
-        let k = buf.len() / 2;
-        let half = &tree[levels - 1];
+        let k = leaf_width * (leaves / 2);
+        let half = tree.pop().ok_or("missing decimal scale")?;
+        let precision = half.precision;
         let divisor = &half.five << (k as u64);
-        let div = if gpu.is_some() {
-            Divider::new(divisor, gpu)?
+        let div = if let Some(card) = gpu.filter(|card| card.supports_wide(width as u64)) {
+            Divider::new(divisor, Some(card))?
         } else {
-            // Strip the exact power of two from the CPU division.
-            let b = half.precision - 32;
-            let inv = crate::cpu::quotient(one() << (2 * half.precision - k as u64), &half.five);
+            // Full-width Newton steps may exceed GPU capacity, while later
+            // subproducts can still fit. Strip the exact power of two here.
+            let b = precision - 32;
+            let inv = crate::cpu::quotient(one() << (2 * precision - k as u64), &half.five);
             Divider { divisor, inv, b }
         };
-        let (q, r) = div.split(x, gpu)?;
-        let (hi, lo) = buf.split_at_mut(k);
+        let (q, r) = div.split_inner(x, gpu, &half.five, k as u64)?;
+        drop(half);
+        let left = || normalize(q, &div, gpu);
+        let right = || normalize(r, &div, gpu);
+        let (q, r) = if width > 500_000_000 {
+            (left()?, right()?)
+        } else {
+            let (q, r) = rayon::join(left, right);
+            (q?, r?)
+        };
+        // Free the two largest powers and the reciprocal before allocating
+        // the final output buffer or starting parallel conversion.
+        drop(div);
+        buf = vec![0u8; width];
+        let (hi, lo) = buf.split_at_mut(width - k);
         let (a, b) = rayon::join(
-            || emit(normalize(q, &div, gpu)?, hi, &tree, &count, 0, gpu),
-            || emit(normalize(r, &div, gpu)?, lo, &tree, &count, k, gpu),
+            || emit(q, hi, precision, &tree, &count, 0, gpu),
+            || emit(r, lo, precision, &tree, &count, width - k, gpu),
         );
         a?;
         b?;
     }
     if done.load(Ordering::Relaxed) != places as u64 {
         return Err("decimal block count mismatch".into());
-    }
-    let pad = buf.len() - width;
-    if buf[..pad].iter().any(|&b| b != b'0') {
-        return Err("nonzero decimal padding".into());
-    }
-    if pad > 0 {
-        buf.copy_within(pad.., 0);
-        buf.truncate(width);
     }
     String::from_utf8(buf).map_err(|e| e.to_string())
 }
@@ -347,8 +405,10 @@ mod tests {
     #[test]
     fn inverse_sqrt_matches_exact_integer_root() {
         for w in [11, 40_000, 100_001, 200_003] {
-            let expected = (Natural::from(10u8).pow(2 * w) * Natural::from(10005u32)).sqrt_rem();
-            assert_eq!(root(10005, w, None).unwrap(), expected);
+            for f in [200u32, 10005] {
+                let expected = (Natural::from(10u8).pow(2 * w) * Natural::from(f)).sqrt_rem();
+                assert_eq!(root(f, w, None).unwrap(), expected);
+            }
         }
     }
 
@@ -378,7 +438,7 @@ mod tests {
 
     #[test]
     fn scaled_remainders_at_carries_and_halfway_boundaries() {
-        for width in [383usize, 384, 385, 768, 769, 12_289, 100_001] {
+        for width in [383usize, 384, 385, 768, 769, 12_289, 100_001, 196_609] {
             let mid = Natural::from(10u8).pow((width / 2) as u64);
             let half = &mid >> 1u64;
             let high = Natural::from(10u8).pow(width as u64);

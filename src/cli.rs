@@ -28,6 +28,8 @@ The result is truncated. The default file is NAME-DIGITS.txt in this folder.
       --prefix FILE   Check existing digits (3. followed by digits). Infer start.
       --work-dir DIR  Keep disk state here and resume reusable work automatically.
       --resume DIR    Alias for --work-dir.
+      --hybrid        Use RAM with temporary SSD spill for pi through 10B.
+                      No checkpoints. Optional --work-dir locates scratch.
       --plan          Estimate resources without computing digits.
   -o, --output FILE   Write a new file and read it back. Never overwrite.
       --stdout        Send just the digits and one newline to standard output.
@@ -68,6 +70,7 @@ pub struct Options {
     pub prefix: Option<PathBuf>,
     pub work: Option<PathBuf>,
     pub plan: bool,
+    pub hybrid: bool,
     pub target: Target,
     pub verify: bool,
     pub quiet: bool,
@@ -231,6 +234,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
     let mut prefix: Option<PathBuf> = None;
     let mut work: Option<PathBuf> = None;
     let mut plan = false;
+    let mut hybrid = false;
+    let mut resume = false;
     let mut mode = Mode::Auto;
     let mut gpu_name = None;
     let mut gpu_device = None;
@@ -259,6 +264,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
             }
             "--verify" => verify = true,
             "--plan" => plan = true,
+            "--hybrid" => {
+                if hybrid { return Err("supply --hybrid only once".into()); }
+                hybrid = true;
+            }
             "--start" => {
                 if offset.is_some() {
                     return Err("supply --start only once".into());
@@ -266,6 +275,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
                 offset = Some(precision(&args.next().ok_or("--start requires a count")?)?);
             }
             "--prefix" | "--work-dir" | "--resume" => {
+                resume |= arg == "--resume";
                 let dest = if arg == "--prefix" {
                     &mut prefix
                 } else {
@@ -344,6 +354,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
         }
     }
     let digits = count.ok_or("supply the number of decimal places. See --help")?;
+    if hybrid {
+        if resume { return Err("--hybrid cannot resume a checkpoint. Use --work-dir for scratch".into()); }
+        work.get_or_insert_with(|| PathBuf::from("pi-work"));
+    }
     if matches!(&target, Some(Target::Benchmark)) && (work.is_some() || plan) {
         return Err("--benchmark cannot use a disk workspace or --plan".into());
     }
@@ -370,6 +384,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
         Some(path) => Prefix::open(path, offset)?.digits(),
         None => offset.unwrap_or(0),
     };
+    if hybrid && start + digits > 10_000_000_000 {
+        return Err("--hybrid supports up to 10B places including skipped digits".into());
+    }
     if start > MAX_DIGITS - digits {
         return Err(format!("the offset plus new digits exceeds {MAX_DIGITS}"));
     }
@@ -406,6 +423,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
         start,
         prefix,
         work,
+        hybrid,
         plan,
         target,
         verify,
@@ -508,6 +526,11 @@ mod tests {
     fn rejects_conflicts_and_missing_values() {
         for s in [
             "10 --benchmark --work-dir dir",
+            "1 --hybrid --resume disk",
+            "1 --hybrid --constant e",
+            "1 --hybrid --start 10B",
+            "1 --hybrid --hybrid",
+            "1 --hybrid --benchmark",
             "1 --benchmark --start 0",
             "1 --start 2 --check known",
             "1 --start 10T",

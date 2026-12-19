@@ -19,9 +19,14 @@ const MAX_ALIGN: usize = 4096;
 struct Config {
     directory: platform::Directory,
     threshold: usize,
+    heap_budget: u64,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
+// Account large System allocations from process startup. Enabling scratch
+// after e.g. reading an argument cannot cause a pre-existing allocation
+// to be debited from a counter that never saw its original allocation.
+static HEAP: AtomicU64 = AtomicU64::new(0);
 static COUNT: AtomicU64 = AtomicU64::new(0);
 static TOTAL: AtomicU64 = AtomicU64::new(0);
 static LIVE: AtomicU64 = AtomicU64::new(0);
@@ -34,6 +39,10 @@ static FALLBACKS: AtomicU64 = AtomicU64::new(0);
 static VIEWS: [AtomicPtr<u8>; 4096] = [const { AtomicPtr::new(ptr::null_mut()) }; 4096];
 
 pub fn enable(dir: &Path, threshold_bytes: usize) -> Result<(), String> {
+    enable_hybrid(dir, threshold_bytes, 0)
+}
+
+pub fn enable_hybrid(dir: &Path, threshold_bytes: usize, heap_budget: u64) -> Result<(), String> {
     if threshold_bytes < MIN_THRESHOLD {
         return Err("scratch threshold must be at least 64 KiB".into());
     }
@@ -52,6 +61,7 @@ pub fn enable(dir: &Path, threshold_bytes: usize) -> Result<(), String> {
         .set(Config {
             directory,
             threshold: threshold_bytes,
+            heap_budget,
         })
         .map_err(|_| "scratch allocator already enabled".to_owned())
 }
@@ -106,6 +116,82 @@ fn reserve(cfg: &Config, layout: Layout) -> *mut u8 {
     ptr::null_mut()
 }
 
+#[inline]
+fn tracked(layout: Layout) -> u64 {
+    if layout.size() < MIN_THRESHOLD { 0 } else { layout.size() as u64 }
+}
+
+#[inline]
+fn credit(bytes: u64) {
+    if bytes != 0 { HEAP.fetch_sub(bytes, Relaxed); }
+}
+
+// Reserve before allocating so two workers cannot both claim the last room.
+// Include blocks below the mapping threshold, but never force them onto disk.
+// This is a soft limit: GMP's own scratch and the OS cache are independent.
+#[inline]
+fn charge(bytes: u64, cfg: Option<&Config>) -> bool {
+    if bytes == 0 { return true; }
+    let old = HEAP.fetch_add(bytes, Relaxed);
+    if let Some(c) = cfg {
+        if bytes > c.heap_budget.saturating_sub(old) {
+            credit(bytes);
+            return false;
+        }
+    }
+    true
+}
+
+#[inline]
+fn is_mapped(p: *mut u8, layout: Layout, remove: bool) -> bool {
+    if config(layout).is_none() || LIVE.load(Relaxed) == 0 {
+        return false;
+    }
+    let next = if remove { ptr::null_mut() } else { p };
+    // A heap block may reuse the address of a previously unmapped view.
+    // An RMW confirms the current slot contents even after a stale load.
+    VIEWS.iter().any(|slot| slot.load(Relaxed) == p
+        && slot.compare_exchange(p, next, Relaxed, Relaxed).is_ok())
+}
+
+#[inline]
+unsafe fn allocate(layout: Layout, zeroed: bool) -> *mut u8 {
+    let cfg = config(layout);
+    let bytes = tracked(layout);
+    let heap_first = charge(bytes, cfg);
+    if !heap_first {
+        if let Some(c) = cfg {
+            let p = reserve(c, layout);
+            if !p.is_null() {
+                // Windows file extensions are not guaranteed to be zeroed.
+                #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+                if zeroed { unsafe { p.write_bytes(0, layout.size()) }; }
+                return p;
+            }
+        }
+        // Failed mapping. Keep accounting for the fallback heap block.
+        charge(bytes, None);
+    }
+    // SAFETY: caller supplied a nonzero, valid GlobalAlloc layout.
+    let p = unsafe {
+        if zeroed { System.alloc_zeroed(layout) } else { System.alloc(layout) }
+    };
+    if p.is_null() {
+        credit(bytes);
+        if heap_first {
+            if let Some(c) = cfg {
+                let replacement = reserve(c, layout);
+                #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+                if zeroed && !replacement.is_null() {
+                    unsafe { replacement.write_bytes(0, layout.size()) };
+                }
+                return replacement;
+            }
+        }
+    }
+    p
+}
+
 // SAFETY: a mapping is returned only when it has the requested size and
 // alignment and its address is registered. A live address cannot simultaneously
 // belong to the heap and to a distinct mapping. The caller must synchronize
@@ -113,55 +199,39 @@ fn reserve(cfg: &Config, layout: Layout) -> *mut u8 {
 // publish no associated non-atomic data, so relaxed operations suffice.
 unsafe impl GlobalAlloc for Scratch {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if let Some(cfg) = config(layout) {
-            let p = reserve(cfg, layout);
-            if !p.is_null() {
-                return p;
-            }
-        }
-        unsafe { System.alloc(layout) }
+        unsafe { allocate(layout, false) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if let Some(cfg) = config(layout) {
-            let p = reserve(cfg, layout);
-            if !p.is_null() {
-                // Fresh Linux fallocate extents read as zero. Windows makes
-                // no equivalent guarantee for a file extended when mapping.
-                #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-                unsafe {
-                    p.write_bytes(0, layout.size());
-                }
-                return p;
-            }
-        }
-        unsafe { System.alloc_zeroed(layout) }
+        unsafe { allocate(layout, true) }
     }
 
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
-        if config(layout).is_some() {
-            for slot in &VIEWS {
-                if slot.load(Relaxed) == p
-                    && slot
-                        .compare_exchange(p, ptr::null_mut(), Relaxed, Relaxed)
-                        .is_ok()
-                {
-                    // Remove the entry before the OS may reuse its address.
-                    unsafe { platform::unmap(p, layout.size()) };
-                    LIVE.fetch_sub(layout.size() as u64, Relaxed);
-                    return;
-                }
-            }
+        if is_mapped(p, layout, true) {
+            // The slot is removed before the operating system can reuse p.
+            unsafe { platform::unmap(p, layout.size()) };
+            LIVE.fetch_sub(layout.size() as u64, Relaxed);
+            return;
         }
         unsafe { System.dealloc(p, layout) };
+        credit(tracked(layout));
     }
 
     unsafe fn realloc(&self, p: *mut u8, old: Layout, new_size: usize) -> *mut u8 {
         let Ok(new) = Layout::from_size_align(new_size, old.align()) else {
             return ptr::null_mut();
         };
-        if config(old).is_none() && config(new).is_none() {
-            return unsafe { System.realloc(p, old, new_size) };
+        // Charge only the difference for in-heap growth. In particular, a
+        // final newline must not by itself double the entire output budget.
+        let increase = tracked(new).saturating_sub(tracked(old));
+        if !is_mapped(p, old, false) && charge(increase, config(new)) {
+            let replacement = unsafe { System.realloc(p, old, new_size) };
+            if !replacement.is_null() {
+                credit(tracked(old).saturating_sub(tracked(new)));
+                return replacement;
+            }
+            credit(increase);
+            if config(new).is_none() { return ptr::null_mut(); }
         }
         // SAFETY: the original allocation remains live if the new reservation
         // fails. The two allocations are disjoint and the copy fits in both.
@@ -339,6 +409,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hybrid_budget_reuses_freed_heap_and_spills_only_when_needed() {
+        const FLAG: &str = "PIFORGE_HYBRID_TEST_CHILD";
+        if std::env::var_os(FLAG).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "swap::tests::hybrid_budget_reuses_freed_heap_and_spills_only_when_needed"])
+                .env(FLAG, "1")
+                .status()
+                .unwrap();
+            assert!(result.success());
+            return;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let block = Layout::from_size_align(4 * MIN_THRESHOLD, 4096).unwrap();
+        let bigger = Layout::from_size_align(6 * MIN_THRESHOLD, 4096).unwrap();
+        let before = HEAP.load(Relaxed);
+        // SAFETY: match every system and mapped allocation with its layout.
+        unsafe {
+            let first = ALLOCATOR.alloc(block);
+            assert!(!first.is_null());
+            enable_hybrid(scratch.path(), MIN_THRESHOLD, before + tracked(bigger)).unwrap();
+            first.write_bytes(45, block.size());
+            let first = ALLOCATOR.realloc(first, block, bigger.size());
+            assert!(!first.is_null() && !is_mapped(first, bigger, false));
+            assert_eq!(*first.add(block.size() - 1), 45);
+            let second = ALLOCATOR.alloc_zeroed(block);
+            assert!(!second.is_null() && is_mapped(second, block, false));
+            assert_eq!(*second.add(block.size() - 1), 0);
+            assert_eq!(HEAP.load(Relaxed), before + tracked(bigger));
+            ALLOCATOR.dealloc(first, bigger);
+            let third = ALLOCATOR.realloc(second, block, bigger.size());
+            assert!(!third.is_null() && !is_mapped(third, bigger, false));
+            assert_eq!(*third.add(block.size() - 1), 0);
+            ALLOCATOR.dealloc(third, bigger);
+        }
+        assert_eq!(HEAP.load(Relaxed), before);
+        assert_eq!(stats().0, 1);
+        assert_eq!(LIVE.load(Relaxed), 0);
+        assert_eq!(fallbacks(), 0);
+    }
+
+    #[test]
     fn scratch_lifecycle() {
         // Isolate the process-wide allocator switch from the other tests.
         const FLAG: &str = "PIFORGE_ALLOCATOR_TEST_CHILD";
@@ -438,3 +549,32 @@ pub fn available(path: &Path) -> Option<u64> {
 pub fn available(_: &Path) -> Option<u64> {
     None
 }
+
+// Called before selecting the hybrid budget, never from allocator code.
+#[cfg(windows)]
+pub fn available_ram() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: a fully initialized structure with the required byte size.
+    let mut info: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    info.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    let valid = unsafe { GlobalMemoryStatusEx(&mut info) };
+    (valid != 0).then_some(info.ullAvailPhys.min(info.ullAvailPageFile))
+}
+
+#[cfg(target_os = "linux")]
+pub fn available_ram() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+    let kib = line.split_whitespace().next()?.parse::<u64>().ok()?;
+    let mut available = kib.checked_mul(1024)?;
+    let number = |path| std::fs::read_to_string(path).ok()?.trim().parse::<u64>().ok();
+    if let (Some(limit), Some(used)) = (
+        number("/sys/fs/cgroup/memory.max"), number("/sys/fs/cgroup/memory.current")
+    ) {
+        available = available.min(limit.saturating_sub(used));
+    }
+    Some(available)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn available_ram() -> Option<u64> { None }

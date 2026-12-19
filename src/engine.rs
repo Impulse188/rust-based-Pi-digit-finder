@@ -28,6 +28,17 @@ impl Formula {
         }
     }
 
+    // Exact lower bounds for -1000*log10(maximum term ratio).
+    // Keep the original counts for disk checkpoints, whose stored term
+    // boundaries must remain reusable across releases.
+    fn ram_terms(self, w: u64) -> u64 {
+        let (extra, milli_digits) = match self {
+            Self::Chudnovsky => (3, 14_181),
+            Self::Ramanujan => (2, 7_982),
+        };
+        self.terms(w).min(((w + extra) * 1000).div_ceil(milli_digits))
+    }
+
     fn leaf(self, k: u64) -> Triple {
         self.term(k, false)
     }
@@ -97,7 +108,7 @@ fn merge(
     parallel: bool,
     device: Option<&Accelerator>,
 ) -> Triple {
-    combine(l, r, subtract, parallel, device, 0, false)
+    combine(l, r, subtract, parallel, device, 0, true)
 }
 
 fn combine(
@@ -111,12 +122,35 @@ fn combine(
 ) -> Triple {
     // Avoid four simultaneous large products and their scratch buffers.
     // Drop each input immediately after its last use on the low-memory path.
-    let limit = if right_twos > 0 { 1 << 24 } else { 1 << 23 };
+    let limit = if cfg!(test) && device.is_none() {
+        // Exercise both memory schedules on ordinary CPU test vectors.
+        8_192
+    } else if right_twos > 0 {
+        1 << 24
+    } else {
+        1 << 23
+    };
+    // A terminal right subtree contains only the residues of P. It
+    // never contributes to T or Q, so no P product is needed here.
+    let product_p = |a: &Natural, b: &Natural| {
+        if b.as_limbs_asc().is_empty() { Natural::from(0u8) } else { gpu::multiply(device, a, b) }
+    };
     if parallel && l.q.as_limbs_asc().len() + r.q.as_limbs_asc().len() >= limit {
-        let mut t = gpu::multiply(device, &l.t, &r.q);
-        drop(l.t);
-        let rhs = gpu::multiply(device, &l.p, &r.t);
-        drop(r.t);
+        let (mut t, rhs, factors) = if r.p.as_limbs_asc().is_empty() {
+            // The right product uses two buffers whose lifetimes end
+            // here. Release them before allocating the larger left one.
+            let rhs = gpu::multiply(device, &l.p, &r.t);
+            drop((l.p, r.p, r.t));
+            let t = gpu::multiply(device, &l.t, &r.q);
+            drop(l.t);
+            (t, rhs, None)
+        } else {
+            let t = gpu::multiply(device, &l.t, &r.q);
+            drop(l.t);
+            let rhs = gpu::multiply(device, &l.p, &r.t);
+            drop(r.t);
+            (t, rhs, Some((l.p, r.p)))
+        };
         if right_twos > 0 {
             t <<= right_twos;
         }
@@ -125,8 +159,7 @@ fn combine(
         } else {
             t += rhs
         }
-        let p = gpu::multiply(device, &l.p, &r.p);
-        drop((l.p, r.p));
+        let p = factors.map_or_else(|| Natural::from(0u8), |(a, b)| gpu::multiply(device, &a, &b));
         let q = gpu::multiply(device, &l.q, &r.q);
         return Triple { p, q, t };
     }
@@ -140,7 +173,7 @@ fn combine(
             },
             || {
                 rayon::join(
-                    || gpu::multiply(device, &l.p, &r.p),
+                    || product_p(&l.p, &r.p),
                     || gpu::multiply(device, &l.q, &r.q),
                 )
             },
@@ -273,7 +306,7 @@ fn split_inner(
     }
     let subtract = f == Formula::Chudnovsky && (mid - lo) % 2 == 1;
     let result = combine(
-        l, r, subtract, len >= 4 * PARALLEL, device, shift, cuts.is_some() && len >= 64,
+        l, r, subtract, len >= 4 * PARALLEL, device, shift, len >= 64,
     );
     if len > BATCH {
         // Account for small subtrees here, avoiding a shared write per term.
@@ -286,6 +319,47 @@ fn split_inner(
         counter.fetch_add(completed, Relaxed);
     }
     result
+}
+
+// A completed, non-resumable series only needs T and Q. Descend
+// through the right children of this tree carrying two residues in
+// place of each large P. Every left child still has an exact P for
+// multiplication by T_right. A zero P marks only a terminal subtree,
+// never a saved range or the left operand of a merge.
+fn terminal(
+    f: Formula,
+    lo: u64,
+    hi: u64,
+    counter: &AtomicU64,
+    device: Option<&Accelerator>,
+    levels: &[Option<Natural>],
+) -> (Triple, audit::Residues) {
+    let len = hi - lo;
+    if len < 4 * PARALLEL {
+        let mut block = split_inner(f, lo, hi, counter, device, Some(levels));
+        let p = audit::Residues::big(&block.p);
+        block.p = Natural::from(0u8);
+        return (block, p);
+    }
+    let mid = lo + len / 2;
+    let next = &levels[1..];
+    let left = || split_inner(f, lo, mid, counter, device, Some(next));
+    let right = || terminal(f, mid, hi, counter, device, next);
+    let (mut l, (mut r, p_right)) = if len < 8_388_608 {
+        rayon::join(left, right)
+    } else {
+        (left(), right())
+    };
+    if let Some(cut) = &levels[0] {
+        l.p = crate::cpu::exact(l.p, cut);
+        r.q = crate::cpu::exact(r.q, cut);
+    }
+    // P_left is already divided by this node's cancellation factor.
+    let p = audit::Residues::big(&l.p) * p_right;
+    let subtract = f == Formula::Chudnovsky && (mid - lo) % 2 == 1;
+    let block = combine(l, r, subtract, true, device, twos(f, mid, hi), true);
+    counter.fetch_add(len, Relaxed);
+    (block, p)
 }
 
 fn scaled_root(
@@ -364,19 +438,19 @@ fn ram_split(
     n: u64,
     done: &AtomicU64,
     device: Option<&Accelerator>,
-) -> (Triple, audit::Residues) {
+) -> (Triple, audit::Residues, audit::Residues) {
     if n == 1 {
         done.store(1, Relaxed);
-        return (f.leaf(0), audit::Residues::new(1));
+        return (f.leaf(0), audit::Residues::new(1), audit::Residues::new(1));
     }
     let len = n - 1;
     let cuts = Cuts::new(f, len);
-    let mut sum = split_inner(f, 1, n, done, device, Some(&cuts.levels));
+    let (mut sum, p) = terminal(f, 1, n, done, device, &cuts.levels);
     sum.q <<= twos(f, 1, n);
     let head = f.leaf(0).t * &sum.q;
     sum.t = if f == Formula::Chudnovsky { head - sum.t } else { head + sum.t };
     done.store(units(n), Relaxed);
-    (sum, cuts.factor)
+    (sum, cuts.factor, p)
 }
 
 fn disk_series(
@@ -461,13 +535,12 @@ fn pass(
     job: &Job<'_>,
 ) -> Result<Option<String>, String> {
     let w = d + guard;
-    let n = f.terms(w);
+    let n = if job.dir.is_none() { f.ram_terms(w) } else { f.terms(w) };
     let fast = device.filter(|gpu| f == Formula::Chudnovsky && gpu.supports_wide(w));
-    let cpu_wide = f == Formula::Chudnovsky
-        && job.dir.is_none()
-        && job.prefix.is_none()
-        && w >= 100_000
-        && crate::cpu::active();
+    // Even when the final division exceeds GPU capacity, smaller
+    // inverse-root and radix conversion products can still fit.
+    let root_device = device.filter(|_| f == Formula::Chudnovsky && w >= wide::MIN_DIGITS);
+    let cpu_wide = w >= wide::MIN_DIGITS && w <= 10_000_000_256 && crate::cpu::active();
     let (sum, mut checks, ready_root) = if let Some(dir) = job.dir {
         let (sum, checks) = disk_series(f, n, dir, device, ui)?;
         (sum, checks, None)
@@ -475,24 +548,31 @@ fn pass(
         // The root is independent of binary splitting. Overlap them on
         // multi-core machines, limiting peak memory on very large jobs.
         let overlap = (100_000..=150_000_000).contains(&w) && rayon::current_num_threads() > 1;
-        let ((sum, factor), root) = ui.stage(&format!("{f:?}  {n} terms"), units(n), |done| {
+        let ((sum, factor, p), root) = ui.stage(&format!("{f:?}  {n} terms"), units(n), |done| {
             let tree = || ram_split(f, n, done, device);
             if overlap {
-                rayon::join(tree, || scaled_root(f, w, fast, cpu_wide).map(Some))
+                rayon::join(tree, || scaled_root(f, w, root_device, cpu_wide).map(Some))
             } else {
                 (tree(), Ok(None))
             }
         });
         let checks = ui.stage("Audit binary splitting", 0, |_| {
-            audit::scaled_series(f, n, &sum, factor)
+            audit::scaled_terminal(f, n, &sum, factor, p)
         })?;
         (sum, checks, root?)
     };
     let Triple { p, mut q, mut t } = sum;
     drop(p);
-    let reduce = || checks.shorten(&mut q, &mut t, w);
     let (reduced, root) = ui.stage("Reduce ratio and compute square root", 0, |_| {
-        rayon::join(reduce, || ready_root.map_or_else(|| scaled_root(f, w, fast, cpu_wide), Ok))
+        let mut reduce = || checks.shorten(&mut q, &mut t, w);
+        let sqrt = || ready_root.map_or_else(|| scaled_root(f, w, root_device, cpu_wide), Ok);
+        if w > 1_000_000_000 {
+            // Release discarded series words before allocating root
+            // scratch. These buffers can each exceed several GiB.
+            (reduce(), sqrt())
+        } else {
+            rayon::join(reduce, sqrt)
+        }
     });
     reduced?;
     let (root, root_check) = root?;
@@ -574,7 +654,7 @@ fn pass(
     ui.stage("Convert and certify digits", places, |done| {
         let columns = width as usize + usize::from(!slice);
         let mut raw = if width >= wide::MIN_DIGITS {
-            wide::decimal(y, columns, fast, done, guard as usize, places as usize)?
+            wide::decimal(y, columns, device, done, guard as usize, places as usize)?
         } else if slice {
             // Rust formatting widths have a smaller range than our digit counts.
             let mut digits = y.to_string();
@@ -699,15 +779,35 @@ mod tests {
     }
 
     #[test]
+    fn tighter_ram_term_bounds_are_exact() {
+        for (f, c, leading, bound) in [
+            (Formula::Chudnovsky, 640_320u64.pow(3) / 24, 72u64, 14_181u64),
+            (Formula::Ramanujan, 396u64.pow(4) / 8, 32u64, 7_982u64),
+        ] {
+            assert_eq!(c % leading, 0);
+            assert!(Natural::from(c / leading).pow(1_000u64) > Natural::from(10u8).pow(bound));
+            for w in [1_000, 100_000_016, 10_000_000_016, MAX_DIGITS + 256] {
+                let n = f.ram_terms(w);
+                let extra = if f == Formula::Chudnovsky { 3 } else { 2 };
+                assert!(n < f.terms(w));
+                assert!(n * bound >= 1000 * (w + extra));
+            }
+        }
+    }
+
+    #[test]
     fn reduced_tree_restores_every_exact_component() {
         for f in [Formula::Chudnovsky, Formula::Ramanujan] {
-            for n in [1u64, 2, 8, 9, 10, 14, 32, 33, 64, 65, 129, 991, 2049, 8193, 8195, 16387] {
+            for n in [1u64, 2, 8, 9, 10, 14, 32, 33, 64, 65, 129, 991, 2049, 4096, 4097, 4098, 8193, 8195, 16387] {
                 let done = AtomicU64::new(0);
-                let (short, scale) = ram_split(f, n, &done, None);
+                let (short, scale, p) = ram_split(f, n, &done, None);
                 assert_eq!(done.load(Relaxed), units(n));
-                audit::scaled_series(f, n, &short, scale).unwrap();
+                audit::scaled_terminal(f, n, &short, scale, p).unwrap();
+                assert!(audit::scaled_terminal(f, n, &short, scale, p + audit::Residues::new(1)).is_err());
+                if n > 1 { assert_eq!(short.p, Natural::from(0u8)); }
                 let full = split(f, 0, n, &AtomicU64::new(0), None);
-                let (factor, remainder) = full.p.div_mod(&short.p);
+                let (factor, remainder) = (&full.q).div_mod(&short.q);
+                assert_eq!(audit::Residues::big(&full.p), p * scale);
                 assert_eq!(remainder, Natural::from(0u8));
                 assert_eq!(audit::Residues::big(&factor), scale);
                 assert_eq!(short.q * &factor, full.q);

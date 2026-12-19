@@ -1,0 +1,35 @@
+name: Inspect official y-cruncher package
+on:
+  workflow_dispatch:
+  push:
+    branches: [v2]
+    paths: ['.github/workflows/y-release.yml']
+permissions: {}
+jobs:
+  inspect:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - name: Check the release and inspect command-line options
+        shell: pwsh
+        run: |
+          $t = "v0.8.7.9547b"
+          $r = Invoke-RestMethod "https://api.github.com/repos/Mysticial/y-cruncher/releases/tags/$t"
+          $r.assets | Format-List name,digest,browser_download_url,size
+          $a = @($r.assets | Where-Object {$_.name -like '*.zip'})
+          if ($a.Count -ne 1) {throw "Expected exactly one zip"}
+          Invoke-WebRequest -Uri $a[0].browser_download_url -OutFile yc.zip
+          $h = (Get-FileHash yc.zip -Algorithm SHA256).Hash
+          Write-Host "Downloaded $h"
+          if ("sha256:$h" -ne $a[0].digest) {throw "Archive mismatch"}
+          Expand-Archive yc.zip -DestinationPath build
+          $bin = Get-ChildItem build -Recurse -Filter y-cruncher.exe | Select-Object -First 1
+          Get-ChildItem $bin.DirectoryName | select Name,Length | Format-Table
+          Push-Location $bin.DirectoryName
+          New-Item -ItemType Directory results
+          $dir = (Resolve-Path results).Path
+          & $bin.FullName pause:-2 skip-warnings colors:0 PII:-1 status:none custom pi -dec:25m -hex:0 -o "$dir" -od:1 -compress:0 -verify:1 -mode:ram
+          Get-ChildItem results -Recurse -File | ForEach-Object {
+            Write-Host $_.Name $_.Length
+            if ($_.Length -gt 1000000) { Get-Content $_.FullName -AsByteStream -TotalCount 90 | ForEach-Object -Begin { $buf = "" } -Process { $buf += [char]$_ } -End { Write-Host $buf } }
+          }

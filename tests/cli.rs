@@ -270,3 +270,25 @@ fn constant_options_and_segmented_output() {
         }
     }
 }
+
+#[test]
+fn hybrid_spills_and_checks_the_same_digits_without_checkpoints() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| pi().current_dir(dir.path())
+        .env("PIFORGE_RAM_MIB", "0").env("PIFORGE_MAP_MIB", "1")
+        .args(args).output().unwrap();
+    let plan = success(run(&["10B", "--plan", "--hybrid"]));
+    assert!(String::from_utf8(plan).unwrap().contains("160.00 GB"));
+    assert!(!dir.path().join("pi-work").exists());
+    let r = run(&["1m", "--hybrid", "--cpu", "--work-dir", ".", "--stdout"]);
+    let log = String::from_utf8_lossy(&r.stderr).to_string();
+    let digits = success(r);
+    assert_eq!(format!("{:x}", Sha256::digest(digits)),
+        "b50ea720602439dcb8a56265b75fadfa4d0a0fbd46d9705693dde14b8a053fb0");
+    assert!(log.contains("SSD mappings ") && !log.contains("SSD mappings 0,"), "{log}");
+    assert!(!dir.path().join(".piforge-v2").exists());
+    let entries: Vec<_> = fs::read_dir(dir.path().join(".piforge-hybrid")).unwrap()
+        .map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(entries.len(),1);
+    assert_eq!(entries[0], "job.lock");
+}

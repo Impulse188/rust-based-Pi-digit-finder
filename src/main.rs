@@ -43,6 +43,7 @@ fn run(options: Options) -> Result<(), String> {
         start,
         prefix,
         mut work,
+        hybrid,
         plan: _,
         gpu_name,
         gpu_device,
@@ -75,7 +76,8 @@ fn run(options: Options) -> Result<(), String> {
     let workspace = work
         .as_deref()
         .map(|dir| {
-            workspace::Workspace::open(
+            let open = if hybrid { workspace::Workspace::hybrid } else { workspace::Workspace::open };
+            open(
                 dir,
                 total,
                 verify || matches!(&target, Target::Check(_)),
@@ -86,7 +88,7 @@ fn run(options: Options) -> Result<(), String> {
     let job = engine::Job {
         skip: start,
         prefix: prefix.as_deref(),
-        dir: workspace.as_ref().map(|w| w.dir.as_path()),
+        dir: workspace.as_ref().filter(|_| !hybrid).map(|w| w.dir.as_path()),
     };
     if start > 0 {
         ui.note(&format!("After {start} places. Work precision {total}."));
