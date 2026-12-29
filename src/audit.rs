@@ -44,7 +44,7 @@ impl Residues {
         Self::words(x.as_limbs_asc())
     }
 
-    fn words(words: &[u64]) -> Self {
+    pub(crate) fn words(words: &[u64]) -> Self {
         if words.len() <= LIMB_BLOCK {
             return Self::word_block(words);
         }
@@ -56,6 +56,19 @@ impl Residues {
             .enumerate()
             .map(|(i, block)| Self::word_block(block) * step.pow(i as u64))
             .reduce(|| Self::new(0), |a, b| a + b)
+    }
+
+    // Read low bits in place. Truncating a product may discard gigabytes.
+    pub(crate) fn below(x: &Natural, count: u64) -> Self {
+        let words = x.as_limbs_asc();
+        let n = (count / 64) as usize;
+        if n >= words.len() { return Self::words(words); }
+        let mask = (1u64 << (count % 64)) - 1;
+        Self::words(&words[..n]) + Self::new(words[n] & mask) * Self::new(2).pow(n as u64 * 64)
+    }
+
+    pub(crate) fn unshift(self, count: u64) -> Self {
+        self * Self(M.div_ceil(2), N.div_ceil(2)).pow(count)
     }
 
     fn word_block(words: &[u64]) -> Self {
@@ -302,6 +315,15 @@ pub(crate) fn root(f: Formula, w: u64, s: &Natural, rem: &Natural) -> Result<R, 
         Formula::Ramanujan => 200,
     };
     let expected = R::new(factor) * R::new(100).pow(w);
+    root_identity(s, rem, expected)
+}
+
+pub(crate) fn binary_root(f: Formula, p: u64, s: &Natural, rem: &Natural) -> Result<R, String> {
+    let factor = match f { Formula::Chudnovsky => 10_005, Formula::Ramanujan => 200 };
+    root_identity(s, rem, R::new(factor) * R::new(2).pow(2 * p))
+}
+
+fn root_identity(s: &Natural, rem: &Natural, expected: R) -> Result<R, String> {
     let v = R::big(s);
     if exceeds_twice(rem, s) || v * v + R::big(rem) != expected {
         return Err("square root failed the remainder check".into());
@@ -330,18 +352,7 @@ pub(crate) fn division(
 }
 
 fn decimal_block(bytes: &[u8]) -> Result<R, String> {
-    let mut value = R::new(0);
-    for block in bytes.chunks(18) {
-        let mut part = 0u64;
-        for &byte in block {
-            if !byte.is_ascii_digit() {
-                return Err("invalid character in decimal conversion".into());
-            }
-            part = part * 10 + u64::from(byte - b'0');
-        }
-        value = value * R::new(10u64.pow(block.len() as u32)) + R::new(part);
-    }
-    Ok(value)
+    crate::digit_scan::decimal(bytes)
 }
 
 pub(crate) fn decimal(bytes: &[u8], expected: R) -> Result<(), String> {
@@ -485,6 +496,17 @@ mod tests {
                 let v = (seed & M) as u128 * (seed.rotate_left(23) & M) as u128;
                 assert_eq!(reduce(v, prime), (v % prime as u128) as u64);
             }
+        }
+    }
+
+    #[test]
+    fn partial_limb_residues_and_inverse_shifts() {
+        let x = Natural::from_owned_limbs_asc(vec![u64::MAX, 123, 0, 0xdeadcafe]);
+        for n in 0..321u64 {
+            let hi = &x >> n;
+            let lo = &x - (&hi << n);
+            assert_eq!(R::below(&x, n), R::big(&lo));
+            assert_eq!((R::big(&x) + -R::below(&x, n)).unshift(n), R::big(&hi));
         }
     }
 

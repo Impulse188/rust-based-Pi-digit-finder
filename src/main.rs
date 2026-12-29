@@ -1,6 +1,8 @@
 #![deny(unsafe_code)]
 
 mod audit;
+#[allow(unsafe_code)]
+mod digit_scan;
 mod constants;
 #[allow(unsafe_code)]
 mod cpu;

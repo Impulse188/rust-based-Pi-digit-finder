@@ -18,7 +18,7 @@ using System.Windows.Shell;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
-[assembly: AssemblyVersion("4.1.0.0")]
+[assembly: AssemblyVersion("4.2.0.0")]
 [assembly: InternalsVisibleTo("Desktop.Tests")]
 namespace PiForge
 {

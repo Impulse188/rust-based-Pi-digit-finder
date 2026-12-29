@@ -1,6 +1,9 @@
 //! Parallel CPU and GPU-assisted fixed-point operations. Keep the integer quotient, remainder
 //! and decimal checks independent from the approximations used to find them.
 use crate::gpu::{self, Accelerator};
+use crate::audit::{self, Residues};
+
+include!("fraction.rs");
 use malachite_base::num::arithmetic::traits::{ModPowerOf2Assign, SqrtRem};
 use malachite_nz::natural::Natural;
 
@@ -68,13 +71,17 @@ pub fn root(factor: u32, w: u64, gpu: Device<'_>) -> Result<(Natural, Natural), 
         // Release the inverse and its product before forming the radicand.
         (estimate(), radicand())
     };
-    let mut s = estimate?;
+    let s = estimate?;
     drop(scale);
     let square = gpu::multiply(gpu, &s, &s);
     if square > radicand {
         return Err("square root estimate too high".into());
     }
-    let mut r = radicand - square;
+    let r = radicand - square;
+    correct_root(s, r)
+}
+
+fn correct_root(mut s: Natural, mut r: Natural) -> Result<(Natural, Natural), String> {
     let twice = &s << 1u64;
     if r > twice {
         r -= twice + one();
@@ -172,6 +179,11 @@ impl Divider {
     }
 }
 
+pub fn can_divide(x: &Natural, d: &Natural) -> bool {
+    let b = bits(d);
+    b >= 64 && bits(x) <= 2 * b
+}
+
 pub fn divide(x: Natural, d: Natural, gpu: Device<'_>) -> Result<(Natural, Natural, Natural), String> {
     let div = Divider::new(d, gpu)?;
     let (q, r) = div.split(x, gpu)?;
@@ -238,6 +250,16 @@ fn halves(
     (high, low)
 }
 
+const PAIRS: [[u8; 2]; 100] = {
+    let mut pairs = [[0; 2]; 100];
+    let mut i = 0;
+    while i < 100 {
+        pairs[i] = [b'0' + (i / 10) as u8, b'0' + (i % 10) as u8];
+        i += 1;
+    }
+    pairs
+};
+
 // Left-align the binary fraction, then shift out up to 19 decimal places
 // per pass. The high carry is always less than the multiplier. No decimal
 // string allocation, big-integer division or floating point is needed.
@@ -257,9 +279,14 @@ fn leaf(y: Natural, p: u64, out: &mut [u8]) -> Result<(), String> {
             carry = product >> 64;
         }
         let mut value = carry as u64;
-        for digit in chunk.iter_mut().rev() {
-            *digit = b'0' + (value % 10) as u8;
-            value /= 10;
+        // Two decimal places per quotient. Each pair fits in the lookup table.
+        let mut pairs = chunk.rchunks_exact_mut(2);
+        for pair in pairs.by_ref() {
+            pair.copy_from_slice(&PAIRS[(value % 100) as usize]);
+            value /= 100;
+        }
+        if let Some(digit) = pairs.into_remainder().first_mut() {
+            *digit = b'0' + value as u8;
         }
     }
     Ok(())
@@ -360,8 +387,9 @@ pub fn decimal(
         let half = tree.pop().ok_or("missing decimal scale")?;
         let precision = half.precision;
         let divisor = &half.five << (k as u64);
-        let div = if let Some(card) = gpu.filter(|card| card.supports_wide(width as u64)) {
-            Divider::new(divisor, Some(card))?
+        let div = if gpu.is_some_and(|card| card.supports_wide(width as u64)) ||
+            crate::cpu::needs_wide(2 * precision - k as u64 + 1) {
+            Divider::new(divisor, gpu)?
         } else {
             // Full-width Newton steps may exceed GPU capacity, while later
             // subproducts can still fit. Strip the exact power of two here.

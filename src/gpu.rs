@@ -1,6 +1,9 @@
 //! CUDA and vendor-neutral OpenCL acceleration for exact large products. All OpenCL
 //! handles are owned by one session. Auto keeps workers busy if the GPU is in use.
-use crate::{audit::Residues, progress::Progress};
+use crate::{
+    audit::Residues,
+    progress::{DeviceStats, Progress},
+};
 use malachite_nz::natural::Natural;
 use opencl3::command_queue::CommandQueue;
 use opencl3::context::Context;
@@ -13,12 +16,14 @@ use opencl3::types::CL_BLOCKING;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use crate::progress::DeviceStats;
 use std::time::{Duration, Instant};
 
 const MAX_POINTS: usize = 1 << 26;
 const MIN_WORDS: usize = 2048;
 const AUTO_DIGITS: u64 = 100_000;
+// Leave small products on the calling worker. Larger transfers can hide
+// an independent scan of both inputs behind work on the device.
+const OVERLAP_WORDS: usize = 1 << 17;
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum Mode {
@@ -96,12 +101,13 @@ enum Backend {
 }
 
 impl Backend {
-    fn transfer(&mut self, a: &Natural, b: &Natural) -> Result<Vec<u64>, String> {
+    fn transfer(&mut self, a: &[u64], b: &[u64]) -> Result<Vec<u64>, String> {
         match self {
             #[cfg(test)]
             Self::Reference => {
-                let words = a.as_limbs_asc().len() + b.as_limbs_asc().len();
-                let mut limbs = (a * b).as_limbs_asc().to_vec();
+                let words = a.len() + b.len();
+                let product = Natural::from_limbs_asc(a) * Natural::from_limbs_asc(b);
+                let mut limbs = product.into_limbs_asc();
                 limbs.resize(packed_len(words), 0);
                 Ok(limbs)
             }
@@ -110,7 +116,7 @@ impl Backend {
         }
     }
     fn multiply(&mut self, a: &Natural, b: &Natural) -> Result<Natural, String> {
-        finish(self.transfer(a, b)?, a, b)
+        finish(self.transfer(a.as_limbs_asc(), b.as_limbs_asc())?, a, b)
     }
     fn properties(&self) -> (String, usize) {
         match self {
@@ -168,6 +174,24 @@ impl Drop for Ticket<'_> {
 }
 
 impl Accelerator {
+    #[cfg(test)]
+    pub(crate) fn simulated(max_points: usize) -> Self {
+        Self {
+            session: Mutex::new(Session { driver: Backend::Reference, failure: None }),
+            count: AtomicU64::new(0),
+            queue: Queue::new(Duration::from_millis(4), Duration::from_millis(1)),
+            threshold: MIN_WORDS,
+            required: true,
+            stats: Arc::new(DeviceStats::default()),
+            max_points,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn completed(&self) -> u64 {
+        self.count.load(Relaxed)
+    }
+
     pub fn start(
         mode: Mode, digits: u64, ui: &Progress, id: Option<&str>, name: Option<&str>,
     ) -> Result<Option<Self>, String> {
@@ -204,7 +228,7 @@ impl Accelerator {
                     } else {
                         Driver::open(&info, false).map(Backend::OpenCl)
                     };
-                    match driver.and_then(|d| Self::calibrate(d, mode)) {
+                    match driver.and_then(|d| Self::calibrate(d, mode, digits)) {
                         Ok((Some(active), report)) => return Ok((Some(active), report)),
                         Ok((None, report)) => slower = Some(report),
                         Err(e) => failures.push(format!("{} {}: {e}", info.id, info.name)),
@@ -241,7 +265,9 @@ impl Accelerator {
         }
     }
 
-    fn calibrate(mut driver: Backend, mode: Mode) -> Result<(Option<Self>, String), String> {
+    fn calibrate(
+        mut driver: Backend, mode: Mode, digits: u64,
+    ) -> Result<(Option<Self>, String), String> {
         // The first dispatch includes driver JIT costs. Warm up before timing.
         let warm = Natural::from_owned_limbs_asc(vec![u64::MAX; 256]);
         if driver.multiply(&warm, &warm)? != &warm * &warm {
@@ -250,7 +276,12 @@ impl Accelerator {
         let mut chosen = None;
         let (name, max_points) = driver.properties();
         let mut report = name.clone();
-        for words in [8192, 32_768] {
+        for words in [8192, 32_768, 131_072] {
+            // On large runs let Auto test a 1M-point transform before
+            // rejecting cards whose small products are launch-bound.
+            if words > 32_768 && (mode != Mode::Auto || digits < 3_000_000) {
+                break;
+            }
             if 8 * words > max_points {
                 break;
             }
@@ -333,16 +364,30 @@ impl Accelerator {
     }
 
     fn attempt(&self, a: &Natural, b: &Natural, final_scale: bool) -> Option<Natural> {
-        let (x, y) = (a.as_limbs_asc().len(), b.as_limbs_asc().len());
-        let force = final_scale && self.required;
-        if x.min(y) == 0
-            || (x + y).next_power_of_two() > self.max_points / 4
-            || (!force && (x.min(y) < self.threshold || x.max(y) > 4 * x.min(y)))
+        self.try_product(a.as_limbs_asc(), b.as_limbs_asc(), final_scale && self.required)
+    }
+
+    // Native splits can offer their existing slices, including high zero
+    // limbs, without allocating two additional large Natural values.
+    // The splitter handles a declined request directly on the CPU.
+    pub(crate) fn attempt_limbs(&self, a: &[u64], b: &[u64]) -> Option<Natural> {
+        self.try_product(a, b, false)
+    }
+
+    fn try_product(&self, a: &[u64], b: &[u64], force: bool) -> Option<Natural> {
+        let (small, large) = (a.len().min(b.len()), a.len().max(b.len()));
+        let words = small + large;
+        if small == 0
+            || words.next_power_of_two() > self.max_points / 4
+            || (!force && (small < self.threshold || large > 4 * small))
         {
             return None;
         }
-        let (packed, timing) = {
-            let _ticket = self.queue.enter((x + y).next_power_of_two() * 4, force)?;
+        let ticket = self.queue.enter(words.next_power_of_two() * 4, force)?;
+        let transfer = move || {
+            // Both the queue reservation and driver lock end before this
+            // branch returns. Never wait for a Rayon join holding either.
+            let _ticket = ticket;
             let mut session = self.session.lock().ok()?;
             if session.failure.is_some() {
                 return None;
@@ -358,11 +403,18 @@ impl Accelerator {
                 Backend::Cuda(d) => Some(d.last_ms),
                 _ => None,
             };
-            (packed, timing)
+            Some((packed, timing))
         };
-        // Never join a Rayon task while owning the driver lock. Other
-        // products may now transform while the CPU certifies this one.
-        match finish(packed, a, b) {
+        let check_inputs = || input_residues(a, b);
+        let ((packed, timing), expected) =
+            if words >= OVERLAP_WORDS && rayon::current_num_threads() > 1 {
+                let (result, expected) = rayon::join(transfer, check_inputs);
+                (result?, expected)
+            } else {
+                (transfer()?, check_inputs())
+            };
+        // Other products may transform while the CPU certifies this one.
+        match certify(packed, words, expected) {
             Ok(product) => {
                 self.count.fetch_add(1, Relaxed);
                 self.stats.record(timing);
@@ -440,17 +492,24 @@ impl Accelerator {
     }
 }
 
+fn dispatch(device: Option<&Accelerator>, a: &Natural, b: &Natural, scale: bool) -> Natural {
+    let Some(gpu) = device else { return crate::cpu::mul(a, b) };
+    let words = a.as_limbs_asc().len() + b.as_limbs_asc().len();
+    if words.next_power_of_two() > gpu.max_points / 4 {
+        // Only retry on smaller pieces if the whole product cannot fit.
+        // A busy queue sends the entire operation to the CPU immediately.
+        return crate::cpu::mul_with(a, b, device);
+    }
+    gpu.attempt(a, b, scale).unwrap_or_else(|| crate::cpu::mul(a, b))
+}
+
 pub fn multiply(device: Option<&Accelerator>, a: &Natural, b: &Natural) -> Natural {
-    device
-        .and_then(|gpu| gpu.attempt(a, b, false))
-        .unwrap_or_else(|| crate::cpu::mul(a, b))
+    dispatch(device, a, b, false)
 }
 
 // Include at least the actual numerator product for tiny explicit jobs.
 pub fn scale(device: Option<&Accelerator>, a: &Natural, b: &Natural) -> Natural {
-    device
-        .and_then(|gpu| gpu.attempt(a, b, true))
-        .unwrap_or_else(|| crate::cpu::mul(a, b))
+    dispatch(device, a, b, true)
 }
 
 fn sample(words: usize, mut x: u64) -> Natural {
@@ -595,9 +654,7 @@ impl Driver {
         Ok(())
     }
 
-    fn transfer(&mut self, a: &Natural, b: &Natural) -> Result<Vec<u64>, String> {
-        let x = a.as_limbs_asc();
-        let y = b.as_limbs_asc();
+    fn transfer(&mut self, x: &[u64], y: &[u64]) -> Result<Vec<u64>, String> {
         if x.is_empty() || y.is_empty() {
             return Err("empty OpenCL input".into());
         }
@@ -722,14 +779,22 @@ fn carry(packet: &mut [u64], words: usize) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn finish(mut packet: Vec<u64>, a: &Natural, b: &Natural) -> Result<Natural, String> {
-    let words = a.as_limbs_asc().len() + b.as_limbs_asc().len();
+fn input_residues(a: &[u64], b: &[u64]) -> Residues {
+    let left = Residues::words(a);
+    let right = if ptr::eq(a, b) { left } else { Residues::words(b) };
+    left * right
+}
+
+pub(crate) fn finish(packet: Vec<u64>, a: &Natural, b: &Natural) -> Result<Natural, String> {
+    let (x, y) = (a.as_limbs_asc(), b.as_limbs_asc());
+    certify(packet, x.len() + y.len(), input_residues(x, y))
+}
+
+fn certify(mut packet: Vec<u64>, words: usize, expected: Residues) -> Result<Natural, String> {
     carry(&mut packet, words)?;
     packet.truncate(words);
     let product = Natural::from_owned_limbs_asc(packet);
-    let left = Residues::big(a);
-    let right = if ptr::eq(a, b) { left } else { Residues::big(b) };
-    if Residues::big(&product) != left * right {
+    if Residues::big(&product) != expected {
         return Err("GPU product failed its modular checks".into());
     }
     Ok(product)
@@ -810,10 +875,43 @@ mod tests {
     }
 
     #[test]
+    fn split_limbs_overlap_checks_and_release_queue_slots() {
+        // Keep the logical input large enough to use parallel input checks.
+        // Native differences can contain arbitrarily many high zero limbs.
+        let mut x = vec![0; OVERLAP_WORDS / 2];
+        x[..3].copy_from_slice(&[u64::MAX, 23, 451]);
+        let mut y = vec![0; x.len()];
+        y[2] = 17;
+        let a = Natural::from_limbs_asc(&x);
+        let b = Natural::from_limbs_asc(&y);
+        let points = OVERLAP_WORDS * 4;
+        let device = Accelerator::simulated(points);
+        let busy = device.queue.enter(points * device.queue.depth, true).unwrap();
+        assert!(device.attempt_limbs(&x, &y).is_none());
+        drop(busy);
+        assert!(device.attempt_limbs(&x, &[]).is_none());
+        assert!(device.attempt_limbs(&x, &y[..MIN_WORDS - 1]).is_none());
+        for workers in [1, 2] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build().unwrap();
+            let (prod, square) = pool.install(|| rayon::join(
+                || device.attempt_limbs(&x, &y),
+                || device.attempt_limbs(&x, &x),
+            ));
+            assert_eq!(prod.unwrap(), &a * &b);
+            assert_eq!(square.unwrap(), &a * &a);
+            assert_eq!(device.queue.points.load(Relaxed), 0);
+        }
+        assert_eq!(device.completed(), 4);
+        y.push(0);
+        assert!(device.attempt_limbs(&x, &y).is_none());
+        device.require_success().unwrap();
+    }
+
+    #[test]
     #[ignore = "ten million places through the wide path with CPU products"]
     fn wide_path_ten_million_mpfr() {
         use sha2::{Digest, Sha256};
-        let mut device = Accelerator::calibrate(Backend::Reference, Mode::Cuda)
+        let mut device = Accelerator::calibrate(Backend::Reference, Mode::Cuda, 10_000_000)
             .unwrap().0.unwrap();
         // A simulated device is slower than the CPU. Force the low cutoff
         // to keep the integration test independent of calibration timing.
@@ -844,10 +942,17 @@ mod tests {
         let info = &adapters.first().expect("OpenCL test device").0;
         let driver = Driver::open(info, software).unwrap();
         let (device, report) =
-            Accelerator::calibrate(Backend::OpenCl(driver), Mode::Gpu).unwrap();
+            Accelerator::calibrate(Backend::OpenCl(driver), Mode::Gpu, 100_000).unwrap();
         eprintln!("{report}");
         let mut device = device.unwrap();
         device.threshold = MIN_WORDS;
+        // Split operands can have a zero high half or be zero throughout.
+        let mut padded = vec![0; MIN_WORDS];
+        padded[1] = u64::MAX;
+        let zeros = vec![0; MIN_WORDS];
+        assert_eq!(device.attempt_limbs(&padded, &zeros).unwrap(), 0u8);
+        let operand = Natural::from_limbs_asc(&padded);
+        assert_eq!(device.attempt_limbs(&padded, &padded).unwrap(), &operand * &operand);
         for (n, m) in [(1, 1), (3, 5), (4, 5), (32, 11), (8193, 8192), (127, 9), (16384, 16384)] {
             let a = sample(n, 0xedcc_ee01_7c84_2ab5);
             let b = sample(m, 0x13a1_471e_9c6b_d813);

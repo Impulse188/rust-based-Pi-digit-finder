@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
           path: previous
-          ref: f25fd60692e7e134d9785c462b991e2e905a06f8
+          ref: ca0bbbefc3965fcf8b9442f1baf1c8b163304901
       - name: Build both releases with the same Rust toolchain
         run: |
           rustc -Vv

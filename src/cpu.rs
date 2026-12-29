@@ -1,5 +1,6 @@
 //! Optional x64 GMP dispatch. Rust retains ownership of every operand/result.
-//! We use only synchronous, non-overlapping mpn calls with 64-bit limbs.
+//! Synchronous mpn calls with 64-bit limbs. Only the add/subtract kernels
+//! use in-place operands, as permitted by GMP.
 //! All native calculations still go through the independent arithmetic audit.
 use libloading::Library;
 use malachite_base::num::arithmetic::traits::{DivExactAssign, DivMod};
@@ -9,11 +10,14 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::OnceLock;
 
 type Mul = unsafe extern "C" fn(*mut u64, *const u64, c_long, *const u64, c_long) -> u64;
+type Binary = unsafe extern "C" fn(*mut u64, *const u64, *const u64, c_long) -> u64;
 type Sqr = unsafe extern "C" fn(*mut u64, *const u64, c_long);
 type Div = unsafe extern "C" fn(*mut u64, *mut u64, c_long, *const u64, c_long, *const u64, c_long);
 
 struct Api {
     multiply: Mul,
+    add: Binary,
+    sub: Binary,
     square: Sqr,
     divide: Div,
     _library: Library,
@@ -48,6 +52,8 @@ fn load() -> Option<Api> {
         }
         Some(Api {
             multiply: *library.get::<Mul>(b"__gmpn_mul\0").ok()?,
+            add: *library.get::<Binary>(b"__gmpn_add_n\0").ok()?,
+            sub: *library.get::<Binary>(b"__gmpn_sub_n\0").ok()?,
             square: *library.get::<Sqr>(b"__gmpn_sqr\0").ok()?,
             divide: *library.get::<Div>(b"__gmpn_tdiv_qr\0").ok()?,
             _library: library,
@@ -69,26 +75,24 @@ pub fn active() -> bool {
 // Bound the sum of both input lengths and leave room for transform padding.
 // Also bound native scratch outside the Rust allocation / SSD policy.
 const MAX_NATIVE: usize = if c_long::BITS == 32 { 1 << 24 } else { 1 << 27 };
-const MAX_GROUP: usize = 1 << 27;
+// Bound the work exposed to Rayon independently of the problem size. A
+// very large serial split still lets descendants use all the workers.
+const LINEAR_CHUNK: usize = if cfg!(test) { 32 } else { MAX_NATIVE };
 const PARALLEL: usize = 1 << 20;
-
-// Limit concurrent extra scratch. Never wait for a slot from a Rayon task.
-// Even a mandatory split can always proceed using serial child products.
+const MAX_FORK: usize = 1 << 27;
+const FORK_BUDGET: usize = 1 << 29;
 static EXTRA: AtomicUsize = AtomicUsize::new(0);
 struct Permit(usize);
 
 impl Permit {
     fn try_get(size: usize) -> Option<Self> {
-        if size < PARALLEL || rayon::current_num_threads() < 8 {
+        if !(PARALLEL..=MAX_FORK).contains(&size) || rayon::current_num_threads() < 8 {
             return None;
         }
-        let before = EXTRA.fetch_add(size, Relaxed);
-        if before + size > MAX_GROUP {
-            EXTRA.fetch_sub(size, Relaxed);
-            None
-        } else {
-            Some(Self(size))
-        }
+        EXTRA.fetch_update(Relaxed, Relaxed, |used| {
+            (used + size <= FORK_BUDGET).then_some(used + size)
+        }).ok()?;
+        Some(Self(size))
     }
 }
 
@@ -98,26 +102,41 @@ impl Drop for Permit {
     }
 }
 
+pub fn needs_wide(dividend_bits: u64) -> bool {
+    dividend_bits > (1u64 << 30) && active()
+}
+
 #[inline]
 pub fn mul(a: &Natural, b: &Natural) -> Natural {
+    mul_with(a, b, None)
+}
+
+#[inline]
+pub fn mul_with(a: &Natural, b: &Natural, gpu: Option<&crate::gpu::Accelerator>) -> Natural {
     let (x, y) = (a.as_limbs_asc(), b.as_limbs_asc());
-    let size = x.len() + y.len();
-    if x.len().min(y.len()) < 8 || size > MAX_GROUP {
+    if x.len().min(y.len()) < 8 {
         return a * b;
     }
     let Some(g) = api() else { return a * b };
-    // Use one extra parallel level for balanced large operands. There is
-    // no advantage in tripling the work of a highly skewed multiplication.
-    let eligible = x.len().min(y.len()) * 4 >= x.len().max(y.len()) * 3;
-    let permit = if eligible || size > MAX_NATIVE { Permit::try_get(size) } else { None };
-    product(g, x, y, MAX_NATIVE, permit.is_some())
+    let size = x.len() + y.len();
+    // On LP64 machines GMP accepts larger buffers. Keep several cores
+    // busy on huge products and bound each worker's private FFT scratch.
+    let limit = if gpu.is_some() || (size > MAX_FORK && rayon::current_num_threads() >= 8) {
+        1 << 24
+    } else {
+        MAX_NATIVE
+    };
+    let plan = Plan { g, gpu, limit, force_fork: false };
+    let mut out = vec![0u64; size];
+    plan.product(&mut out, x, y, true);
+    Natural::from_owned_limbs_asc(out)
 }
 
-fn native(g: &Api, x: &[u64], y: &[u64]) -> Natural {
-    assert!(!y.is_empty() && x.len() >= y.len() && x.len() + y.len() <= MAX_NATIVE);
-    let mut out = vec![0u64; x.len() + y.len()];
-    // SAFETY: x.len >= y.len > 0. out is disjoint, exactly m+n limbs.
-    // Inputs are immutable; square uses 2*m limbs when m=n.
+fn native(g: &Api, out: &mut [u64], x: &[u64], y: &[u64]) {
+    assert!(!y.is_empty() && x.len() >= y.len());
+    assert!(out.len() == x.len() + y.len() && out.len() <= MAX_NATIVE);
+    // SAFETY: the slices are disjoint except for the read-only inputs.
+    // mpn_mul writes exactly m+n limbs. A square writes 2*m limbs.
     unsafe {
         if std::ptr::eq(x, y) {
             (g.square)(out.as_mut_ptr(), x.as_ptr(), x.len() as c_long);
@@ -126,104 +145,226 @@ fn native(g: &Api, x: &[u64], y: &[u64]) -> Natural {
                          y.as_ptr(), y.len() as c_long);
         }
     }
-    Natural::from_owned_limbs_asc(out)
 }
 
-fn difference(lo: &[u64], hi: &[u64]) -> (Natural, bool) {
-    let lo = Natural::from_limbs_asc(lo);
-    let hi = Natural::from_limbs_asc(hi);
-    if lo < hi { (hi - lo, true) } else { (lo - hi, false) }
-}
-
-// Recombine two or three aligned pieces directly in the result. The
-// mathematical product fits m+n words; an extra carry signals an error.
-fn assemble(size: usize, k: usize, lo: Natural, mid: Natural, hi: Natural) -> Natural {
-    let mut out = vec![0u64; size];
-    let low = lo.as_limbs_asc();
-    out[..low.len()].copy_from_slice(low);
-    drop(lo);
-    let high = hi.as_limbs_asc();
-    if hi != 0u8 {
-        out[2*k..2*k + high.len()].copy_from_slice(high);
-    }
-    drop(hi);
-    let mut carry = 0u128;
-    let middle = mid.as_limbs_asc();
-    let mut tail = out[k..].iter_mut();
-    for &word in middle {
-        let dst = tail.next().expect("middle product overflow");
-        carry += u128::from(*dst) + u128::from(word);
-        *dst = carry as u64;
-        carry >>= 64;
-    }
-    while carry != 0 {
-        let dst = tail.next().expect("product carry overflow");
-        carry += u128::from(*dst);
-        *dst = carry as u64;
-        carry >>= 64;
-    }
-    Natural::from_owned_limbs_asc(out)
-}
-
-// Above the native size bound split again until every GMP call is safe.
-// The optional parallel level uses the same exact recombination as the
-// mandatory splits. Its descendants stay serial to bound peak scratch.
-fn product(g: &Api, x: &[u64], y: &[u64], limit: usize, parallel: bool) -> Natural {
-    let (x, y) = if x.len() >= y.len() { (x, y) } else { (y, x) };
-    if y.is_empty() {
-        return Natural::from(0u8);
-    }
-    let size = x.len() + y.len();
-    if size <= limit && !parallel {
-        return native(g, x, y);
-    }
-    let k = x.len().div_ceil(2);
-    let (xl, xh) = x.split_at(k);
-    if y.len() <= k {
-        let low = || product(g, xl, y, limit, false);
-        let high = || product(g, xh, y, limit, false);
-        let (a, b) = if parallel { rayon::join(low, high) } else { (low(), high()) };
-        return assemble(size, k, a, b, Natural::from(0u8));
-    }
-    let (yl, yh) = y.split_at(k);
-    let low = || product(g, xl, yl, limit, false);
-    let high = || product(g, xh, yh, limit, false);
-    let delta = || {
-        let (dx, sx) = difference(xl, xh);
-        let a = dx.as_limbs_asc();
-        if std::ptr::eq(x, y) {
-            (product(g, a, a, limit, false), false)
+// Propagate a small carry or borrow through the least significant end.
+fn propagate(dst: &mut [u64], mut carry: u64, subtract: bool) -> u64 {
+    for word in dst {
+        if carry == 0 { break; }
+        let (value, next) = if subtract {
+            word.overflowing_sub(carry)
         } else {
-            let (dy, sy) = difference(yl, yh);
-            (product(g, a, dy.as_limbs_asc(), limit, false), sx != sy)
-        }
-    };
-    let ((lo, hi), (diff, negative)) = if parallel {
-        rayon::join(|| rayon::join(low, high), delta)
-    } else {
-        ((low(), high()), delta())
-    };
-    // xl*yh + xh*yl = lo + hi - (xl-xh)*(yl-yh).
-    let middle = &lo + &hi;
-    let middle = if negative { middle + diff } else { middle - diff };
-    assemble(size, k, lo, middle, hi)
+            word.overflowing_add(carry)
+        };
+        *word = value;
+        carry = u64::from(next);
+    }
+    carry
 }
 
-pub fn div_rem(x: Natural, d: &Natural) -> (Natural, Natural) {
-    let (u, v) = (x.as_limbs_asc(), d.as_limbs_asc());
-    if v.len() < 8 || u.len() < v.len() || u.len() > MAX_NATIVE {
-        return x.div_mod(d);
+#[derive(Clone, Copy, PartialEq)]
+enum Op { Add, ReverseSub }
+
+// Use the tuned x64 carry chains. Even multi-billion-word buffers are
+// processed in bounded slices. The returned bit is a carry or borrow.
+fn combine(g: &Api, dst: &mut [u64], src: &[u64], op: Op) -> u64 {
+    assert!(dst.len() >= src.len() && (op != Op::ReverseSub || dst.len() == src.len()));
+    let (common, rest) = dst.split_at_mut(src.len());
+    let mut carry = 0;
+    for (d, s) in common.chunks_mut(LINEAR_CHUNK).zip(src.chunks(LINEAR_CHUNK)) {
+        let p = d.as_mut_ptr();
+        let n = d.len() as c_long;
+        // SAFETY: each nonempty block has matching lengths, within the
+        // native bound. mpn_add_n and mpn_sub_n allow exact aliasing with
+        // either source. No partially overlapping ranges are passed.
+        let next = unsafe {
+            match op {
+                Op::Add => (g.add)(p, p, s.as_ptr(), n),
+                Op::ReverseSub => (g.sub)(p, s.as_ptr(), p, n),
+            }
+        };
+        carry = next + propagate(d, carry, op != Op::Add);
     }
-    let Some(g) = api() else { return x.div_mod(d) };
-    let mut q = vec![0u64; u.len() - v.len() + 1];
-    let mut r = vec![0u64; v.len()];
-    // SAFETY: Natural is normalized, hence v.last()!=0. n>=m>0 and
-    // mpn_tdiv_qr needs n-m+1 quotient limbs and m remainder limbs.
-    // qxn is zero. None of the four operand buffers overlap.
+    propagate(rest, carry, op != Op::Add)
+}
+
+fn difference(g: &Api, out: &mut [u64], lo: &[u64], hi: &[u64]) -> bool {
+    assert_eq!(out.len(), lo.len());
+    let (low, tail) = lo.split_at(hi.len());
+    let negative = tail.iter().all(|&word| word == 0)
+        && low.iter().rev().cmp(hi.iter().rev()).is_lt();
+    let (a, b) = if negative { (hi, low) } else { (low, hi) };
+    let (common, upper) = out.split_at_mut(hi.len());
+    let mut borrow = 0;
+    for ((d, a), b) in common.chunks_mut(LINEAR_CHUNK)
+        .zip(a.chunks(LINEAR_CHUNK)).zip(b.chunks(LINEAR_CHUNK))
+    {
+        // SAFETY: separate destination, equal nonzero input lengths
+        // bounded by LINEAR_CHUNK. Compute the magnitude in one pass.
+        let next = unsafe {
+            (g.sub)(d.as_mut_ptr(), a.as_ptr(), b.as_ptr(), d.len() as c_long)
+        };
+        borrow = next + propagate(d, borrow, true);
+    }
+    upper.copy_from_slice(tail);
+    assert_eq!(propagate(upper, borrow, true), 0);
+    negative
+}
+
+struct Plan<'a> {
+    g: &'a Api,
+    gpu: Option<&'a crate::gpu::Accelerator>,
+    limit: usize,
+    force_fork: bool,
+}
+
+impl Plan<'_> {
+    // Split to the native limit at any problem size. Descendants of an
+    // optional fork stop as soon as they fit, avoiding extra arithmetic.
+    fn product(&self, out: &mut [u64], x: &[u64], y: &[u64], root: bool) {
+        assert_eq!(out.len(), x.len() + y.len());
+        let (x, y) = if x.len() >= y.len() { (x, y) } else { (y, x) };
+        if y.is_empty() {
+            out.fill(0);
+            return;
+        }
+        let size = out.len();
+        if !root && size <= (1 << 24) && y.len() >= 8192 {
+            if let Some(value) = self.gpu.and_then(|card| card.attempt_limbs(x, y)) {
+                let words = value.as_limbs_asc();
+                out[..words.len()].copy_from_slice(words);
+                out[words.len()..].fill(0);
+                return;
+            }
+        }
+        let required = size > self.limit;
+        let candidate = required || (root && y.len() * 4 >= x.len() * 3);
+        // Never block a worker waiting for another worker's scratch.
+        let _permit = if candidate { Permit::try_get(size) } else { None };
+        let parallel = _permit.is_some() || (candidate && self.force_fork);
+        if !required && !parallel {
+            native(self.g, out, x, y);
+            return;
+        }
+        let k = x.len().div_ceil(2);
+        let (xl, xh) = x.split_at(k);
+        if y.len() <= k {
+            // The shorter operand fits in one half. Only y.len() words
+            // overlap when the two products are placed k words apart.
+            let mut upper = vec![0u64; xh.len() + y.len()];
+            let (low, tail) = out.split_at_mut(k + y.len());
+            let mut a = || self.product(low, xl, y, false);
+            let mut b = || self.product(&mut upper, xh, y, false);
+            if parallel { rayon::join(a, b); } else { a(); b(); }
+            tail.copy_from_slice(&upper[y.len()..]);
+            assert_eq!(combine(self.g, &mut out[k..], &upper[..y.len()], Op::Add), 0);
+            return;
+        }
+
+        let (yl, yh) = y.split_at(k);
+        let (lo, hi) = out.split_at_mut(2 * k);
+        let mut mid = vec![0u64; 2 * k];
+        let mut delta = |scratch: &mut [u64]| {
+            let (dx, dy) = scratch.split_at_mut(k);
+            let sx = difference(self.g, dx, xl, xh);
+            if std::ptr::eq(x, y) {
+                self.product(&mut mid, dx, dx, false);
+                false
+            } else {
+                let sy = difference(self.g, dy, yl, yh);
+                self.product(&mut mid, dx, dy, false);
+                sx != sy
+            }
+        };
+        let negative = if parallel {
+            let (_, sign) = rayon::join(
+                || rayon::join(
+                    || self.product(lo, xl, yl, false),
+                    || self.product(hi, xh, yh, false),
+                ),
+                || delta(&mut vec![0u64; 2 * k]),
+            );
+            sign
+        } else {
+            // Both differences fit in the still-unused low output. The
+            // only other large allocation here is the middle product.
+            let sign = delta(lo);
+            self.product(lo, xl, yl, false);
+            self.product(hi, xh, yh, false);
+            sign
+        };
+
+        // Cross term = lo + hi - (xl-xh)*(yl-yh). Reuse the difference
+        // product in place. A borrow from lo is canceled by adding hi.
+        let first = if negative {
+            combine(self.g, &mut mid, lo, Op::Add) as i8
+        } else {
+            -(combine(self.g, &mut mid, lo, Op::ReverseSub) as i8)
+        };
+        let extra = first + combine(self.g, &mut mid, hi, Op::Add) as i8;
+        assert!((0..=1).contains(&extra));
+        let carry = combine(self.g, &mut out[k..3 * k], &mid, Op::Add);
+        assert_eq!(propagate(&mut out[3 * k..], carry + extra as u64, false), 0);
+    }
+}
+
+fn divide_native(g: &Api, q: &mut [u64], r: &mut [u64], u: &[u64], v: &[u64]) {
+    assert!(!v.is_empty() && v.last() != Some(&0) && u.len() >= v.len() && u.len() <= MAX_NATIVE);
+    assert!(q.len() == u.len() - v.len() + 1 && r.len() == v.len());
+    // SAFETY: normalized nonzero divisor, n>=m>0, qxn zero, disjoint
+    // operands, with n-m+1 quotient limbs and m remainder limbs.
     unsafe {
         (g.divide)(q.as_mut_ptr(), r.as_mut_ptr(), 0, u.as_ptr(), u.len() as c_long,
                    v.as_ptr(), v.len() as c_long);
     }
+}
+
+fn blocked_division(g: &Api, x: Natural, v: &[u64], limit: usize) -> (Natural, Natural) {
+    assert!(v.len() < limit && limit <= MAX_NATIVE);
+    let mut u = x.into_limbs_asc();
+    let mut q = vec![0u64; limit - v.len() + 1];
+    let mut r = vec![0u64; v.len()];
+    let mut high = 0;
+    let mut end = u.len();
+    loop {
+        let start = end.saturating_sub(limit);
+        let next = start + v.len();
+        let width = end - next;
+        divide_native(g, &mut q[..=width], &mut r, &u[start..end], v);
+        // Only the first block has an extra quotient word. Each following
+        // block is prefixed by a remainder smaller than v.
+        if end == u.len() {
+            high = q[width];
+        } else {
+            assert_eq!(q[width], 0);
+        }
+        // Reuse the consumed numerator for high quotient words.
+        u[next..end].copy_from_slice(&q[..width]);
+        if start == 0 { break; }
+        u[start..next].copy_from_slice(&r);
+        end = next;
+    }
+    u.copy_within(v.len().., 0);
+    u.truncate(u.len() - v.len());
+    u.push(high);
+    (Natural::from_owned_limbs_asc(u), Natural::from_owned_limbs_asc(r))
+}
+
+pub fn div_rem(x: Natural, d: &Natural) -> (Natural, Natural) {
+    let (u, v) = (x.as_limbs_asc(), d.as_limbs_asc());
+    if v.len() < 8 || u.len() < v.len() {
+        return x.div_mod(d);
+    }
+    let Some(g) = api() else { return x.div_mod(d) };
+    if u.len() > MAX_NATIVE {
+        if v.len() <= MAX_NATIVE / 2 {
+            return blocked_division(g, x, v, MAX_NATIVE);
+        }
+        return x.div_mod(d);
+    }
+    let mut q = vec![0u64; u.len() - v.len() + 1];
+    let mut r = vec![0u64; v.len()];
+    divide_native(g, &mut q, &mut r, u, v);
     (Natural::from_owned_limbs_asc(q), Natural::from_owned_limbs_asc(r))
 }
 
@@ -274,8 +415,45 @@ mod tests {
                     let b = other.as_limbs_asc();
                     let expected = &x * other;
                     for parallel in [false, true] {
-                        let got = product(g, a, b, 32, parallel);
+                        let plan = Plan { g, gpu: None, limit: 32, force_fork: parallel };
+                        let mut out = vec![u64::MAX; a.len() + b.len()];
+                        plan.product(&mut out, a, b, true);
+                        let got = Natural::from_owned_limbs_asc(out);
                         assert_eq!(got, expected, "m={m} n={n} parallel={parallel}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_product_can_offload_smaller_subproducts() {
+        let Some(g) = api() else { return };
+        let card = crate::gpu::Accelerator::simulated(1 << 16);
+        let plan = Plan { g, gpu: Some(&card), limit: 1 << 14, force_fork: true };
+        let x = Natural::from_owned_limbs_asc(vec![u64::MAX; 1 << 14]);
+        let mut out = vec![0u64; 1 << 15];
+        plan.product(&mut out, x.as_limbs_asc(), x.as_limbs_asc(), true);
+        assert_eq!(Natural::from_owned_limbs_asc(out), &x * &x);
+        assert!(card.completed() > 0);
+        card.require_success().unwrap();
+    }
+
+    #[test]
+    fn blocked_division_preserves_quotient_boundaries() {
+        let Some(g) = api() else { return };
+        for size in [9usize, 16, 17, 18, 31, 32, 33, 65, 513] {
+            for width in [1usize, 5, 8, 9] {
+                for last in [1u64, 0x8000_0000_0000_0000, u64::MAX] {
+                    let mut words = vec![u64::MAX; width];
+                    words[width - 1] = last;
+                    let d = Natural::from_owned_limbs_asc(words);
+                    let ones = Natural::from_owned_limbs_asc(vec![u64::MAX; size]);
+                    let power = Natural::from(1u8) << ((size - 1) as u64 * 64);
+                    for x in [&d * &ones, ones, power] {
+                        let expected = (&x).div_mod(&d);
+                        let actual = blocked_division(g, x, d.as_limbs_asc(), 17);
+                        assert_eq!(actual, expected, "size={size} width={width}");
                     }
                 }
             }

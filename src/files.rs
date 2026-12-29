@@ -44,7 +44,7 @@ pub fn open_check(path: &Path, digits: u64) -> Result<File, String> {
 }
 
 pub fn compare(mut input: impl Read, expected: &[u8]) -> Result<(), String> {
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; expected.len().clamp(1, 1024 * 1024)];
     let mut offset = 0;
     for block in expected.chunks(buf.len()) {
         let actual = &mut buf[..block.len()];
@@ -55,7 +55,11 @@ pub fn compare(mut input: impl Read, expected: &[u8]) -> Result<(), String> {
                 e.to_string()
             }
         })?;
-        if let Some(i) = actual.iter().zip(block).position(|(a, b)| a != b) {
+        // The matching case uses the platform's vectorized slice comparison.
+        // Search for an individual mismatch only in a block that failed.
+        if actual != block {
+            let i = actual.iter().zip(block).position(|(a, b)| a != b)
+                .ok_or("inconsistent block comparison")?;
             let pos = offset + i;
             if pos >= 2 && pos + 1 < expected.len() {
                 return Err(format!("mismatch at decimal place {}", pos - 1));
@@ -91,12 +95,12 @@ mod tests {
 
     #[test]
     fn first_mismatch_across_blocks() {
-        let mut data = vec![b'1'; 150_000];
+        let mut data = vec![b'1'; 1_150_000];
         let original = data.clone();
-        data[65_536] = b'9';
+        data[1_048_576] = b'9';
         assert_eq!(
             compare(&data[..], &original).unwrap_err(),
-            "mismatch at decimal place 65535"
+            "mismatch at decimal place 1048575"
         );
         assert!(compare(&data[..], &data[..100]).is_err());
         assert!(compare(&data[..100], &data[..]).is_err());

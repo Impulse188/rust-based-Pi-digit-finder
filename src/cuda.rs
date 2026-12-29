@@ -2,7 +2,6 @@
 //! Toolkit nor NVRTC is needed at runtime. See compile_cuda.py for rebuilding it.
 use crate::gpu::{coefficient_limit, packed_len, Adapter};
 use libloading::Library;
-use malachite_nz::natural::Natural;
 use std::ffi::{c_char, c_void, CStr};
 use std::mem::size_of_val;
 use std::ptr;
@@ -76,6 +75,7 @@ driver_api! {
     allocate(*mut Address, usize) => "cuMemAlloc_v2";
     free(Address) => "cuMemFree_v2";
     upload(Address, *const c_void, usize) => "cuMemcpyHtoD_v2";
+    copy_device(Address, Address, usize) => "cuMemcpyDtoD_v2";
     download(*mut c_void, Address, usize) => "cuMemcpyDtoH_v2";
     event_new(*mut Handle, u32) => "cuEventCreate";
     event_drop(Handle) => "cuEventDestroy_v2";
@@ -257,9 +257,7 @@ impl Cuda {
         Ok(state)
     }
 
-    pub fn transfer(&mut self, a: &Natural, b: &Natural) -> Result<Vec<u64>, String> {
-        let x = a.as_limbs_asc();
-        let y = b.as_limbs_asc();
+    pub fn transfer(&mut self, x: &[u64], y: &[u64]) -> Result<Vec<u64>, String> {
         if x.is_empty() || y.is_empty() {
             return Err("empty CUDA input".into());
         }
@@ -303,14 +301,20 @@ impl Cuda {
                 (api.upload)(io, x.as_ptr().cast(), size_of_val(x)),
                 "upload A",
             )?;
-            api.check(
-                (api.upload)(
-                    io + size_of_val(x) as u64,
-                    y.as_ptr().cast(),
-                    size_of_val(y),
-                ),
-                "upload B",
-            )?;
+            let second = io + size_of_val(x) as u64;
+            if ptr::eq(x, y) {
+                // Squaring needs only one host upload. The default stream
+                // copies A to the adjacent, disjoint B slot before unpack.
+                api.check(
+                    (api.copy_device)(second, io, size_of_val(x)),
+                    "copy square operand",
+                )?;
+            } else {
+                api.check(
+                    (api.upload)(second, y.as_ptr().cast(), size_of_val(y)),
+                    "upload B",
+                )?;
+            }
             // Time the transform on the same CUDA stream as the kernels.
             // Exclude input/output transfers, calibration and CPU validation.
             let [begin, end] = self.events;
@@ -450,6 +454,7 @@ impl Drop for Cuda {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use malachite_nz::natural::Natural;
 
     #[test]
     fn cuda_entry_points_and_optional_hardware() {
@@ -478,9 +483,11 @@ mod tests {
             let b = Natural::from_owned_limbs_asc((1..=ny).map(|i| i * 9173).collect());
             std::thread::scope(|s| {
                 s.spawn(|| {
-                    let packed = driver.transfer(&a, &b).unwrap();
-                    let value = crate::gpu::finish(packed, &a, &b).unwrap();
-                    assert_eq!(value, &a * &b);
+                    for rhs in [&b, &a] {
+                        let packed = driver.transfer(a.as_limbs_asc(), rhs.as_limbs_asc()).unwrap();
+                        let value = crate::gpu::finish(packed, &a, rhs).unwrap();
+                        assert_eq!(value, &a * rhs);
+                    }
                 });
             });
         }
