@@ -130,7 +130,7 @@
                           VerticalAlignment="Center" HorizontalAlignment="Center" Stretch="Uniform" Width="22" Height="19"/>
                 </Border>
                 <TextBlock Text="PiForge" FontSize="21" FontWeight="SemiBold" Margin="11,0,0,1"/>
-                <TextBlock Text="4.0" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
+                <TextBlock Text="4.1" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
                 <Border Background="#0D121C" CornerRadius="9" BorderBrush="#293547" BorderThickness="1" Padding="3" Margin="26,0,0,0"
                         VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True"
                         ToolTip="Choose a constant before starting a session. Select New session to switch.">
@@ -142,11 +142,18 @@
                     </UniformGrid>
                 </Border>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                    <Button Name="YCruncher" Style="{StaticResource bare}" Margin="0,0,5,0"
+                            ToolTip="Open the separate y-cruncher CPU tool for 10B digits of π. PiForge sessions are unaffected.">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="y-cruncher"/>
+                            <TextBlock Margin="7,1,0,0" FontFamily="Segoe MDL2 Assets" FontSize="11" Foreground="{StaticResource Accent}" Text="&#xE8A7;"/>
+                        </StackPanel>
+                    </Button>
                     <Button Name="OpenSession" Style="{StaticResource bare}" ToolTip="Choose a session.piforge file">
-                        <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8E5;" Margin="0,0,8,0"/><TextBlock Text="Open session"/></StackPanel>
+                        <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8E5;" Margin="0,0,8,0"/><TextBlock Name="OpenTitle" Text="Open session"/></StackPanel>
                     </Button>
                     <Button Name="New" Margin="6,0,20,0"><StackPanel Orientation="Horizontal">
-                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE710;" Margin="0,0,8,0"/><TextBlock Text="New session"/></StackPanel></Button>
+                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE710;" Margin="0,0,8,0"/><TextBlock Name="NewTitle" Text="New session"/></StackPanel></Button>
                     <Border Width="1" Height="20" Background="#333C4B" Margin="0,0,8,0"/>
                     <Button Name="Minimize" Style="{StaticResource caption}" Content="&#xE921;" ToolTip="Minimize"/>
                     <Button Name="Maximize" Style="{StaticResource caption}" Content="&#xE922;" ToolTip="Maximize or restore"/>
@@ -259,7 +266,8 @@
                             </StackPanel>
                         </Border>
                         <Border Name="Rule1" Height="1" Background="{StaticResource Edge}"/>
-                        <CheckBox Name="FastRam" IsChecked="True" Content="Fast RAM mode" ToolTip="Skip disk checkpoints through 1B places. Saved digit files and checks are retained. Turn off to reuse series checkpoints across batches."/>
+                        <CheckBox Name="FastRam" IsChecked="True" Content="Fast RAM mode" ToolTip="Use RAM through 1B places and RAM with SSD scratch through 10B. Both skip reusable checkpoints. Turn off for checkpoints across batches."/>
+                        <TextBlock Name="ForcedDisk" Height="22" Text="Disk checkpoints required" Visibility="Collapsed" Style="{StaticResource hint}"/>
                         <CheckBox Name="Verify" Content="Extra verification" ToolTip="Recompute each batch using Ramanujan’s formula on the CPU"/>
                         <TextBlock Name="VerifyHint" Text="Check with a second formula" Style="{StaticResource hint}" Margin="0,3,0,0"/>
                         <CheckBox Name="Continuous" Content="Continue automatically" ToolTip="Switch off at any time to finish this batch and stop"/>

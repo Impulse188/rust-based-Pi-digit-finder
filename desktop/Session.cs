@@ -51,6 +51,7 @@ namespace PiForge
     {
         internal const long Max = 10000000000000L;
         internal const long RamLimit = 1000000000L;
+        internal const long HybridLimit = 10000000000L;
         internal const long OtherLimit = 100000000L;
         internal long EndLimit { get { return Number == Constant.Pi ? Max : OtherLimit; } }
         internal bool InRam(long end) { return FastRam && end <= RamLimit; }
@@ -60,7 +61,12 @@ namespace PiForge
         internal long Size { get; private set; }
         long lastSize;
         internal long LastSize { get { return lastSize; } }
-        internal readonly bool Verify, FastRam;
+        internal readonly bool Verify, FastRam, HybridEnabled;
+        internal bool UsesHybrid(long end) { return HybridEnabled && end > RamLimit && end <= HybridLimit; }
+        internal string StorageOptions(long end)
+        {
+            return InRam(end) ? "" : UsesHybrid(end) ? " --hybrid --work-dir ." : " --work-dir .";
+        }
         internal readonly Constant Number;
         internal long Batches { get; private set; }
         internal long Saved { get; private set; }
@@ -135,19 +141,23 @@ namespace PiForge
             }
         }
 
-        static string Header(long size, long start, bool verify, Constant number, bool ram, bool legacy = false)
+        static string Header(long size, long start, bool verify, Constant number, bool ram, bool hybrid, bool legacy = false)
         {
             string text = (legacy ? "PiForge 3\n" : "PiForge 4\n") + size + "\n" + start + "\n" + (verify ? "1" : "0") + "\n";
-            if (!legacy) text += number.Id + "\n" + (ram ? "1" : "0") + "\n";
+            // Value 1 preserves 4.0's transition to checkpoints above 1B.
+            // Value 2 extends the fast path to hybrid batches through 10B.
+            if (!legacy) text += number.Id + "\n" + (hybrid ? "2" : ram ? "1" : "0") + "\n";
             using (var h = SHA256.Create()) return text + Digest(h.ComputeHash(Encoding.ASCII.GetBytes(text))) + "\n";
         }
 
-        Session(string folder, long size, long start, bool verify, Constant number, bool ram)
+        Session(string folder, long size, long start, bool verify, Constant number, bool ram, bool hybrid)
         {
             if (size < 1 || start < 0 || start > Max - size) throw new InvalidDataException("The requested range exceeds 10 trillion digits.");
             if (number != Constant.Pi && (verify || !ram))
                 throw new InvalidDataException("Only π supports extra verification or checkpoints.");
+            if (hybrid && (!ram || number != Constant.Pi)) throw new InvalidDataException("Hybrid mode requires π.");
             FastRam = ram;
+            HybridEnabled = hybrid;
             Number = number;
             if (start + size > EndLimit) throw new InvalidDataException("This constant supports up to 100M decimal places.");
             Size = size;
@@ -161,10 +171,11 @@ namespace PiForge
         {
             string dir = Path.Combine(root, DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss") + " " + Guid.NewGuid().ToString("N").Substring(0, 6));
             Directory.CreateDirectory(dir);
-            var s = new Session(dir, size, start, verify, number ?? Constant.Pi, ram);
+            var value = number ?? Constant.Pi;
+            var s = new Session(dir, size, start, verify, value, ram, ram && value == Constant.Pi);
             try {
                 using (var f = new FileStream(Path.Combine(dir, Manifest), FileMode.CreateNew))
-                using (var w = new StreamWriter(f, Encoding.ASCII)) w.Write(Header(size, start, verify, s.Number, s.FastRam));
+                using (var w = new StreamWriter(f, Encoding.ASCII)) w.Write(Header(size, start, verify, s.Number, s.FastRam, s.HybridEnabled));
                 Directory.CreateDirectory(Path.Combine(dir, "checks"));
                 return s;
             } catch { s.Dispose(); throw; }
@@ -179,12 +190,13 @@ namespace PiForge
             bool legacy = parts[0] == "PiForge 3";
             if (parts.Length != (legacy ? 6 : 8)) throw new InvalidDataException("Invalid session file.");
             var number = legacy ? Constant.Pi : Constant.FromId(parts[4]);
-            bool ram = !legacy && parts[5] == "1";
+            bool hybrid = !legacy && parts[5] == "2";
+            bool ram = hybrid || (!legacy && parts[5] == "1");
             long size = Parse(parts[1], false);
             long start = Parse(parts[2], true);
             bool verify = parts[3] == "1";
-            if (Header(size, start, verify, number, ram, legacy) != raw) throw new InvalidDataException("The session file checksum failed.");
-            var s = new Session(Path.GetDirectoryName(path), size, start, verify, number, ram);
+            if (Header(size, start, verify, number, ram, hybrid, legacy) != raw) throw new InvalidDataException("The session file checksum failed.");
+            var s = new Session(Path.GetDirectoryName(path), size, start, verify, number, ram, hybrid);
             try {
                 // v3 files already encode their inclusive positions. The
                 // immutable header supplies a default for empty sessions.
@@ -301,7 +313,7 @@ namespace PiForge
             string pending = Path.Combine(Folder, file);
             if (Number != Constant.Pi && prefix != null) throw new InvalidOperationException("A prefix file requires π.");
             string args = Size + " --constant " + Number.Id + " --start " + Next + " -o " + file;
-            if (!InRam(Next + Size)) args += " --work-dir .";
+            args += StorageOptions(Next + Size);
             if (Verify) args += " --verify";
             if (prefix != null && Batches == 0) args += " --prefix \"" + prefix + "\"";
             var info = new ProcessStartInfo(Engine, args) {

@@ -1,4 +1,4 @@
-name: PiForge 4.0 Windows
+name: PiForge 4.1 Windows
 on:
   workflow_dispatch:
   push:
@@ -101,14 +101,15 @@ jobs:
           .\target\release\piforge.exe 1m --check pi-1000000.txt
           if ($LASTEXITCODE -ne 0) { throw "File check failed" }
           New-Item -ItemType Directory -Path dist
-          Copy-Item -Path "target/release/PiForge Desktop.exe","target/release/piforge.exe","QuickStart.txt","Benchmark 100M.cmd" -Destination dist
+          Copy-Item -Path "target/release/PiForge Desktop.exe","target/release/piforge.exe","QuickStart.txt","Benchmark 100M.cmd","target/release/PiForge CPU.exe","y-cruncher.cmd" -Destination dist
           Copy-Item -Recurse native-out/* dist/
+          (Get-FileHash -Algorithm SHA256 "dist/PiForge CPU.exe").Hash
           (Get-FileHash -Algorithm SHA256 dist/libgmp-10.dll).Hash
           (Get-FileHash -Algorithm SHA256 dist/piforge.exe).Hash
           (Get-FileHash -Algorithm SHA256 "dist/PiForge Desktop.exe").Hash
       - uses: actions/upload-artifact@v6
         with:
-          name: PiForge-4.0-Windows-x64
+          name: PiForge-4.1-Windows-x64
           path: dist/
           if-no-files-found: error
 

@@ -18,7 +18,7 @@ using System.Windows.Shell;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
-[assembly: AssemblyVersion("4.0.0.0")]
+[assembly: AssemblyVersion("4.1.0.0")]
 [assembly: InternalsVisibleTo("Desktop.Tests")]
 namespace PiForge
 {
@@ -72,6 +72,20 @@ namespace PiForge
         long EndLimit { get { return Pi ? Session.Max : Session.OtherLimit; } }
         long Stop { get { return Adaptive ? Math.Min(Plan.Stop, EndLimit) : EndLimit; } }
         bool Ram(long end) { return C("FastRam").IsChecked == true && end <= Session.RamLimit; }
+        bool Hybrid(long end)
+        {
+            return Data != null ? Data.UsesHybrid(end) : Pi && C("FastRam").IsChecked == true &&
+                end > Session.RamLimit && end <= Session.HybridLimit;
+        }
+
+        internal static ProcessStartInfo YLauncher()
+        {
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            return new ProcessStartInfo(Path.Combine(dir, "PiForge CPU.exe")) {
+                WorkingDirectory = dir, UseShellExecute = false, CreateNoWindow = true
+            };
+        }
+
         static readonly CultureInfo En = CultureInfo.InvariantCulture;
         static readonly Brush Mint = ColorOf("#59E4C1"), Muted = ColorOf("#A1AEC4"),
             Pink = ColorOf("#FF9E9E"), Dark = ColorOf("#10201F"), Coral = ColorOf("#472730");
@@ -149,6 +163,15 @@ namespace PiForge
                     string dir = Data == null ? Root : Data.Folder;
                     Directory.CreateDirectory(dir);
                     Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = false });
+                } catch (Exception e) { Error(e); }
+            };
+            B("YCruncher").Click += delegate {
+                try {
+                    var helper = YLauncher();
+                    if (!File.Exists(helper.FileName))
+                        throw new FileNotFoundException("Extract PiForge CPU.exe from the Windows ZIP beside PiForge Desktop.exe.");
+                    var process = Process.Start(helper);
+                    if (process != null) process.Dispose();
                 } catch (Exception e) { Error(e); }
             };
             B("OpenSession").Click += async delegate {
@@ -260,6 +283,9 @@ namespace PiForge
             double scale = Math.Min(1, Math.Min(width / 944, height / 640));
             U<Grid>("Surface").LayoutTransform = new ScaleTransform(scale, scale);
             height /= scale;
+            bool narrow = width / scale < 1030;
+            T("OpenTitle").Text = narrow ? "Open" : "Open session";
+            T("NewTitle").Text = narrow ? "New" : "New session";
             bool compact = height < 780;
             bool shortView = height < 725;
             U<Border>("ControlsCard").Padding = new Thickness(21, compact ? 13 : 20, 21, compact ? 13 : 20);
@@ -315,8 +341,8 @@ namespace PiForge
                     C("Continuous").IsChecked = false;
                 } else {
                     try {
-                        long free = new DriveInfo(Path.GetPathRoot(Data.Folder)).AvailableFreeSpace;
-                        long next = Math.Min(EndLimit - Data.Next, Plan.Next(Data.LastSize, Data.LastNs, Data.Next, free, Data.Verify, Data.FastRam));
+                        long free = AvailableSpace(Data.Folder);
+                        long next = Math.Min(EndLimit - Data.Next, Plan.Next(Data.LastSize, Data.LastNs, Data.Next, free, Data.Verify, Data.FastRam, Data.HybridEnabled));
                         if (next > 0) FillSize(next, true);
                         else sizingMessage = "Paused. Not enough estimated workspace.";
                     } catch (IOException) { sizingMessage = "Paused. Could not check free space."; }
@@ -451,6 +477,9 @@ namespace PiForge
             T("VerifyHint").Visibility = Pi ? T("ContinueHint").Visibility : Visibility.Collapsed;
             C("FastRam").IsEnabled = Pi && unlocked;
             C("FastRam").Content = Pi ? "Fast RAM mode" : "Fast RAM mode  ·  100M max";
+            C("FastRam").Visibility = Visibility.Visible;
+            T("ForcedDisk").Visibility = Visibility.Collapsed;
+            B("YCruncher").IsEnabled = !busy;
             U<StackPanel>("SizeOptions").IsEnabled = !Loading;
             T("SizeTitle").Text = Data == null && !Running ? "Digits per batch" : "Next batch size";
             T("OffsetTitle").Text = Running ? "Next starts after" : "Start after";
@@ -474,6 +503,16 @@ namespace PiForge
                 size = Session.Parse(Box("Amount").Text, false);
                 long start = Running && Meter != null ? Meter.End :
                     Data == null ? Session.Parse(Box("Offset").Text, true) : Data.Next;
+                if (Pi && start + size > Session.RamLimit) {
+                    if (start + size > Session.HybridLimit || (Data != null && !Data.HybridEnabled)) {
+                        C("FastRam").Visibility = Visibility.Collapsed;
+                        T("ForcedDisk").Visibility = Visibility.Visible;
+                        T("ForcedDisk").Text = start + size > Session.HybridLimit ?
+                            "Disk checkpoints above 10B" : "Disk checkpoints in this session";
+                    } else {
+                        C("FastRam").Content = "Hybrid RAM + SSD";
+                    }
+                }
                 if (Data != null && start >= Stop && start <= EndLimit) {
                     T("Space").Text = Running && Meter != null && Meter.Fraction < 1 ?
                         "Final batch  ·  " + BatchSizing.Count(Stop) : "Target reached  ·  " + BatchSizing.Count(Stop);
@@ -489,8 +528,10 @@ namespace PiForge
                         T("Space").Text = "Next size after save  ·  Max " + BatchSizing.Count(Math.Min(Plan.Limit(start), EndLimit - start));
                         T("SizeTitle").Text = "Current size  ·  Adaptive";
                     } else {
-                        T("Space").Text = (Ram(start + size) ? "Est. RAM  ·  " : "Est. disk workspace  ·  ") +
-                            Bytes(BatchSizing.Workspace(start + size, C("Verify").IsChecked == true));
+                        bool hybrid = Hybrid(start + size);
+                        long estimate = BatchSizing.Workspace(start + size, C("Verify").IsChecked == true, hybrid);
+                        T("Space").Text = hybrid ? "Est. SSD incl. output  ·  " + Bytes(HybridBytes(start, size, C("Verify").IsChecked == true)) :
+                            (Ram(start + size) ? "Est. RAM  ·  " : "Est. disk workspace  ·  ") + Bytes(estimate);
                         if (Adaptive && suggested) T("SizeTitle").Text = "Next batch size  ·  Adaptive";
                     }
                     T("Space").Foreground = Muted;
@@ -617,6 +658,44 @@ namespace PiForge
         [DllImport("kernel32.dll")]
         static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool GetDiskFreeSpaceEx(string folder, out long available, IntPtr total, IntPtr free);
+
+        static long AvailableSpace(string folder)
+        {
+            // A mounted SSD can have a different capacity from the drive root.
+            long available;
+            if (!GetDiskFreeSpaceEx(folder, out available, IntPtr.Zero, IntPtr.Zero))
+                throw new IOException("Could not check free space in " + folder, new Win32Exception(Marshal.GetLastWin32Error()));
+            return available;
+        }
+
+        internal static long HybridBytes(long start, long size, bool verify)
+        {
+            return BatchSizing.Workspace(start + size, verify, true) + size + (start == 0 ? 3 : 1);
+        }
+
+        internal bool CheckHybridSpace(long start, long size, long free, bool automatic)
+        {
+            if (!Hybrid(start + size)) return true;
+            long estimate = HybridBytes(start, size, C("Verify").IsChecked == true);
+            if (free >= estimate) return true;
+            string warning = "Hybrid mode needs an estimated " + Bytes(estimate) +
+                " for SSD scratch and output. Only " + Bytes(free) + " is available. " +
+                "A full drive can exhaust RAM or stop the calculation.";
+            // The scratch estimate is approximate. Only an explicit manual
+            // launch can override it, and the output must always fit.
+            if (!automatic && !Adaptive && free >= size + (start == 0 ? 3 : 1)) {
+                if (MessageBox.Show(Window, warning + "\n\nContinue anyway?", "PiForge disk estimate",
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes) return true;
+            } else {
+                C("Continuous").IsChecked = false;
+                Error(new IOException("Calculation paused. " + warning + " Free up space or reduce the batch size."));
+            }
+            C("Continuous").IsChecked = false;
+            return false;
+        }
+
         bool ConfirmMemory(long end)
         {
             if (!Ram(end)) return true;
@@ -638,10 +717,14 @@ namespace PiForge
             var token = cancel.Token;
             Running = true;
             try {
-                bool firstLaunch = Data == null;
+                bool firstLaunch = Data == null, automatic = false;
                 if (firstLaunch) {
                     long size = Session.Parse(Box("Amount").Text, false), start = Session.Parse(Box("Offset").Text, true);
                     if (!ConfirmMemory(start + size)) { C("Continuous").IsChecked = false; return; }
+                    if (Hybrid(start + size)) {
+                        Directory.CreateDirectory(Root);
+                        if (!CheckHybridSpace(start, size, AvailableSpace(Root), false)) return;
+                    }
                     Data = Session.Create(Root, size, start, C("Verify").IsChecked == true, Number, C("FastRam").IsChecked == true);
                 }
                 do {
@@ -656,8 +739,9 @@ namespace PiForge
                         C("Continuous").IsChecked = false;
                         break;
                     }
-                    long free = new DriveInfo(Path.GetPathRoot(Data.Folder)).AvailableFreeSpace;
-                    if (Adaptive && nextSize > BatchSizing.Fits(Data.Next, free, Data.Verify, Data.FastRam)) {
+                    long free = AvailableSpace(Data.Folder);
+                    if (!firstLaunch && !CheckHybridSpace(Data.Next, nextSize, free, automatic)) break;
+                    if (Adaptive && nextSize > BatchSizing.Fits(Data.Next, free, Data.Verify, Data.FastRam, Data.HybridEnabled)) {
                         C("Continuous").IsChecked = false;
                         sizingMessage = "Paused. Check free space or lower the size.";
                         break;
@@ -672,7 +756,7 @@ namespace PiForge
                     if (free < Data.Bytes)
                         throw new IOException("Insufficient free space for the next file. Saved batches are intact.");
                     var meter = new Meter(Data.Size, Data.Next, Data.Verify, previous, previousEnd,
-                        Data.InRam(Data.Next + Data.Size), Data.Number == Constant.Pi) {
+                        (Data.InRam(Data.Next + Data.Size) || Data.UsesHybrid(Data.Next + Data.Size)), Data.Number == Constant.Pi) {
                         PriorNs = Data.TotalNs, BatchNumber = Data.Batches + 1
                     };
                     Meter = meter;
@@ -693,6 +777,7 @@ namespace PiForge
                     previous = Data.LastNs / 1e9;
                     previousEnd = Data.Next;
                     meter.Finish(previous);
+                    automatic = true;
                     if (History.IsOpen) RefreshHistory();
                     Box("Offset").Text = Data.Next.ToString(En);
                     Preview(Data.Preview(), true);
@@ -850,9 +935,10 @@ namespace PiForge
             T("Saved").ToolTip = N(saved) + " decimal places saved in this session";
             if (m != null && (Running || Device != unavailable)) T("Backend").Text = Pi ? m.Backend : "CPU  ·  Parallel workers";
             T("Converted").ToolTip = T("Converted").Text + " positions formatted in this batch";
+            long end = m == null ? target + EstimatedStart() : m.End;
             T("GPU").Text = m != null && m.Products > 0 ?
                 N(m.Products) + " GPU products" + (m.Milliseconds > 0 ? "   ·   " + m.Milliseconds.ToString("N1", En) + " ms CUDA" : "") :
-                (Ram(m == null ? target + EstimatedStart() : m.End) ? "Fast RAM" : "Checkpoints on") +
+                (Ram(end) ? "Fast RAM" : Hybrid(end) ? "Hybrid RAM + SSD" : "Checkpoints on") +
                 "   ·   " + Environment.ProcessorCount + " logical processors";
             Draw();
         }

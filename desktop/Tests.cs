@@ -45,6 +45,52 @@ namespace PiForge
                 BatchSizing.Fits(0, 25, true, true) == 22 &&
                 BatchSizing.Fits(Session.RamLimit - 5, 1000, false, true) == 5,
                 "RAM batch disk allowance accounts for output and switch to checkpoints");
+            var launcher = Desktop.YLauncher();
+            Check(d.B("YCruncher").IsEnabled && !launcher.UseShellExecute && launcher.CreateNoWindow &&
+                launcher.WorkingDirectory == AppDomain.CurrentDomain.BaseDirectory &&
+                launcher.FileName == Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "PiForge CPU.exe") &&
+                launcher.Arguments.Length == 0, "External 10B helper launches only from the program folder");
+            d.Box("Amount").Text = "10B";
+            Check(d.C("FastRam").Content.ToString().Contains("Hybrid") && d.T("Space").Text.Contains("170 GB")
+                && d.T("GPU").Text.Contains("Hybrid"), "Hybrid estimates include the entire 10B output");
+            Check(Desktop.HybridBytes(0, Session.HybridLimit, false) == 170000000003L &&
+                Desktop.HybridBytes(9000000000L,1000000000L,true) == 241000000001L &&
+                d.CheckHybridSpace(0,Session.HybridLimit,170000000003L,true),
+                "Manual and automatic batches include scratch plus new output");
+            var previousHandler = d.ErrorHandler;
+            bool warned = false;
+            d.ErrorHandler = ex => warned = ex.Message.Contains("Calculation paused");
+            try {
+                d.C("Continuous").IsChecked = true;
+                Check(!d.CheckHybridSpace(0,Session.HybridLimit,170000000002L,true) &&
+                    warned && d.C("Continuous").IsChecked == false, "Low space pauses automatic hybrid batches");
+            } finally { d.ErrorHandler = previousHandler; }
+            Snapshot(d, Path.Combine(previews,"hybrid.png"));
+            d.Box("Amount").Text = "10000000001";
+            Check(d.C("FastRam").Visibility == Visibility.Collapsed && d.T("GPU").Text.Contains("Checkpoints"),
+                "Above 10B the UI always reports checkpoints");
+            d.Box("Amount").Text = "10M";
+            Check(BatchSizing.Fits(0,170000000003L,false,true,true) == Session.HybridLimit &&
+                BatchSizing.Fits(0,170000000002L,false,true,true) == Session.HybridLimit-1 &&
+                BatchSizing.Fits(0,250000000003L,true,true,true) == Session.HybridLimit &&
+                BatchSizing.Fits(0,170000000003L,false,true) < Session.HybridLimit &&
+                BatchSizing.Fits(0,370000000040L,false,true,true) == Session.HybridLimit+1,
+                "Adaptive storage accounts for RAM, hybrid and checkpoint boundaries");
+            string ramFile;
+            using (var temporary = Session.Create(root,Session.HybridLimit,0,false,Constant.Pi,true)) {
+                ramFile = Path.Combine(temporary.Folder, Session.Manifest);
+                Check(temporary.StorageOptions(Session.RamLimit) == "" &&
+                    temporary.StorageOptions(Session.RamLimit+1) == " --hybrid --work-dir ." &&
+                    temporary.StorageOptions(Session.HybridLimit) == " --hybrid --work-dir ." &&
+                    temporary.StorageOptions(Session.HybridLimit+1) == " --work-dir .",
+                    "Fast sessions select RAM then hybrid then checkpoints by end position");
+            }
+            using (var restoredFast = Session.Open(ramFile,CancellationToken.None))
+                Check(restoredFast.UsesHybrid(restoredFast.Size), "Hybrid storage survives reopening");
+            File.WriteAllText(ramFile,"PiForge 4\n10000000000\n0\n0\npi\n1\n6EA366015D68E2066B254C6A3175FF96AB5700441A791B2C348A310D6636EEC0\n");
+            using (var oldFast = Session.Open(ramFile,CancellationToken.None))
+                Check(oldFast.InRam(Session.RamLimit) && oldFast.StorageOptions(oldFast.Size) == " --work-dir .",
+                    "Reopening a 4.0 fast session preserves existing checkpoints");
             var fast = new BatchSizing();
             Check(fast.Next(10000000, 16820000000L, 10000000, Int64.MaxValue, false) == 20000000
                 && fast.Next(10000000, 48000000000L, 10000000, Int64.MaxValue, false) == 12500000,
@@ -182,6 +228,8 @@ namespace PiForge
             Snapshot(d, Path.Combine(previews,"compact.png"));
             Console.WriteLine("Compact graph height " + d.U<System.Windows.Controls.Canvas>("Plot").ActualHeight);
             Check(d.U<System.Windows.Controls.Canvas>("Plot").ActualHeight >= 110, "Compact graph fits");
+            Check(!d.B("YCruncher").IsEnabled && d.B("YCruncher").ActualWidth > 60 && d.B("CloseApp").ActualWidth >= 40,
+                "Compact title bar fits and blocks competing launches during calculation");
             Check(d.U<System.Windows.Controls.ScrollViewer>("OptionsScroll").ScrollableHeight == 0, "Compact options fit");
             
             d.Window.Width=1136; d.Window.Height=808;

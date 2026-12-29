@@ -1,4 +1,4 @@
-PiForge Desktop 4.0  |  Windows x64
+PiForge Desktop 4.1  |  Windows x64
 
 Extract the full ZIP and open PiForge Desktop.exe. Keep piforge.exe and
 libgmp-10.dll beside it. The DLL accelerates CPU arithmetic. Without it,
@@ -20,8 +20,20 @@ Calculating π
 
 Fast RAM mode is on by default. It skips disk checkpoints through 1B
 places. Turn it off before starting to reuse series work across batches.
-Beyond 1B, PiForge switches to disk checkpoints automatically. Large
-offsets still require arithmetic to the full end position.
+New fast sessions use RAM and temporary SSD space above 1B through 10B.
+At 10B plan for around 170 GB free, or 250 GB with extra verification.
+Hybrid mode has no reusable checkpoints. Larger jobs use checkpoints.
+Starting at an offset still requires arithmetic to the full end position.
+
+For a separate CPU run of pi, click y-cruncher or open PiForge CPU.exe.
+Choose Browse for an extracted y-cruncher.exe or Get official build to
+download the Windows release from GitHub and check its SHA-256. Review
+the license and use the default 1B test to estimate 10B on your system.
+The 5B test gives a better estimate of sustained speed. 10B Benchmark
+saves no digits. Choose 10B Save and verify to write a decimal file.
+Open latest run shows results and logs. Compute time excludes writing
+and verification. Elapsed includes them. This optional tool uses the
+CPU alone and keeps its results separate from PiForge sessions.
 
 For a 100M test, choose CPU only with Fast RAM mode on. Repeat in a new
 session with Auto or a selected GPU. Compare Compute time for arithmetic
