@@ -652,8 +652,12 @@ fn pass(
         return Ok(None);
     };
     ui.stage("Convert and certify digits", places, |done| {
-        let columns = width as usize + usize::from(!slice);
-        let mut raw = if width >= wide::MIN_DIGITS {
+        // A leading zero preserves the quotient and reserves space for
+        // the decimal point without shifting the entire wide output.
+        let use_wide = width >= wide::MIN_DIGITS;
+        let lead = if slice { "" } else if use_wide { "03" } else { "3" };
+        let columns = width as usize + lead.len();
+        let mut raw = if use_wide {
             wide::decimal(y, columns, device, done, guard as usize, places as usize)?
         } else if slice {
             // Rust formatting widths have a smaller range than our digit counts.
@@ -667,8 +671,8 @@ fn pass(
             y.to_string()
         };
         done.store(places, Relaxed);
-        let end = places as usize + usize::from(!slice);
-        if raw.len() != end + guard as usize || (!slice && !raw.starts_with('3')) {
+        let end = places as usize + lead.len();
+        if raw.len() != columns || !raw.starts_with(lead) {
             return Err("unexpected result length or integer part".into());
         }
         audit::decimal(raw.as_bytes(), digest)?;
@@ -677,7 +681,9 @@ fn pass(
             return Ok(None);
         }
         raw.truncate(end);
-        if !slice && d != 0 {
+        if !slice && use_wide {
+            raw.replace_range(..2, "3.");
+        } else if !slice && d != 0 {
             raw.insert(1, '.')
         }
         let reference = PREFIX.trim_end();
@@ -752,6 +758,17 @@ mod tests {
                 assert_eq!(result, format!("{}\n", &PREFIX[..d as usize + 2]));
             }
         }
+    }
+
+    #[test]
+    fn wide_decimal_point_matches_small_conversion_at_threshold() {
+        let ui = Progress::new(false);
+        let d = wide::MIN_DIGITS - 17;
+        let f = Formula::Chudnovsky;
+        let small = attempt(f, d, 16, &ui, None).unwrap().unwrap();
+        let wide = attempt(f, d, 17, &ui, None).unwrap().unwrap();
+        assert_eq!(wide.len(), d as usize + 3);
+        assert_eq!(wide, small);
     }
 
     #[test]
