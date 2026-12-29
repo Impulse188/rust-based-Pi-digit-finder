@@ -1,35 +1,51 @@
-name: Inspect official y-cruncher package
+name: Verify official y-cruncher integration
 on:
   workflow_dispatch:
   push:
-    branches: [v2]
-    paths: ['.github/workflows/y-release.yml']
-permissions: {}
+    branches: [v2, main]
+    paths: ['.github/workflows/y-release.yml', 'desktop/YCruncher.cs', 'desktop/build.ps1', 'y-cruncher.cmd']
+permissions:
+  contents: read
 jobs:
-  inspect:
+  official:
     runs-on: windows-latest
     timeout-minutes: 6
     steps:
-      - name: Check the release and inspect command-line options
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build the separate Windows CPU tool
         shell: pwsh
+        run: .\desktop\build.ps1
+      - name: Download and verify the pinned release, benchmark and save 25M digits
+        shell: pwsh
+        timeout-minutes: 4
         run: |
-          $t = "v0.8.7.9547b"
-          $r = Invoke-RestMethod "https://api.github.com/repos/Mysticial/y-cruncher/releases/tags/$t"
-          $r.assets | Format-List name,digest,browser_download_url,size
-          $a = @($r.assets | Where-Object {$_.name -like '*.zip'})
-          if ($a.Count -ne 1) {throw "Expected exactly one zip"}
-          Invoke-WebRequest -Uri $a[0].browser_download_url -OutFile yc.zip
-          $h = (Get-FileHash yc.zip -Algorithm SHA256).Hash
-          Write-Host "Downloaded $h"
-          if ("sha256:$h" -ne $a[0].digest) {throw "Archive mismatch"}
-          Expand-Archive yc.zip -DestinationPath build
-          $bin = Get-ChildItem build -Recurse -Filter y-cruncher.exe | Select-Object -First 1
-          Get-ChildItem $bin.DirectoryName | select Name,Length | Format-Table
-          Push-Location $bin.DirectoryName
-          New-Item -ItemType Directory results
-          $dir = (Resolve-Path results).Path
-          & $bin.FullName pause:-2 skip-warnings colors:0 PII:-1 status:none custom pi -dec:25m -hex:0 -o "$dir" -od:1 -compress:0 -verify:1 -mode:ram
-          Get-ChildItem results -Recurse -File | ForEach-Object {
-            Write-Host $_.Name $_.Length
-            if ($_.Length -gt 1000000) { Get-Content $_.FullName -AsByteStream -TotalCount 90 | ForEach-Object -Begin { $buf = "" } -Process { $buf += [char]$_ } -End { Write-Host $buf } }
+          $app = (Resolve-Path "target/release/PiForge CPU.exe").Path
+          $base = Join-Path $PWD 'test run'
+          $proc = Start-Process -FilePath $app -ArgumentList ('--smoke install "' + $base + '"') -PassThru -Wait
+          Get-ChildItem -Path "$base*" -Recurse -File | ForEach-Object {
+            Write-Host $_.FullName $_.Length
+            if ($_.Name -in @('PiForge-run.log','test run-error.txt')) { Get-Content $_.FullName }
           }
+          Get-ChildItem -Path "$env:LOCALAPPDATA/PiForge" -Recurse -Filter '*.txt' | Select-Object Name,Length
+          if ($proc.ExitCode -ne 0) { throw "y-cruncher integration failed with $($proc.ExitCode)" }
+          if (Get-ChildItem "$base-bench" -File -Recurse | Where-Object Length -ge 25000000) { throw 'Unexpected digit output in benchmark mode' }
+      - name: Compare all saved digits against a directed MPFR reference
+        shell: python
+        run: |
+          from pathlib import Path
+          from hashlib import sha256
+          outputs = [p for p in Path("test run-save").rglob("*") if p.is_file() and p.stat().st_size >= 25_000_000]
+          assert len(outputs) == 1
+          pi = b"".join(outputs[0].read_bytes().split())
+          print(len(pi), pi[:60], pi[-50:], sha256(pi).hexdigest())
+          assert len(pi) == 25_000_002
+          assert sha256(pi).hexdigest() == "2bc0f23fe5f4ed65a57e9249ce0e9a85d94e78efcdc9b425442986587cd58e5d"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: cpu-tool-preview
+          path: 'test run-view.png'
+          if-no-files-found: ignore
+          retention-days: 2
