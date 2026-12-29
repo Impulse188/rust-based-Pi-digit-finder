@@ -24,11 +24,13 @@ jobs:
           $app = (Resolve-Path "target/release/PiForge CPU.exe").Path
           $base = Join-Path $PWD 'test run'
           $proc = Start-Process -FilePath $app -ArgumentList ('--smoke install "' + $base + '"') -PassThru -Wait
-          Get-ChildItem -Path "$base*" -Recurse -File | ForEach-Object {
+          Get-ChildItem -Path $PWD -Filter 'test run*' | ForEach-Object {
+            if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -File }
+            else { $_ }
+          } | ForEach-Object {
             Write-Host $_.FullName $_.Length
             if ($_.Name -in @('PiForge-run.log','test run-error.txt')) { Get-Content $_.FullName }
           }
-          Get-ChildItem -Path "$env:LOCALAPPDATA/PiForge" -Recurse -Filter '*.txt' | Select-Object Name,Length
           if ($proc.ExitCode -ne 0) { throw "y-cruncher integration failed with $($proc.ExitCode)" }
           if (Get-ChildItem "$base-bench" -File -Recurse | Where-Object Length -ge 25000000) { throw 'Unexpected digit output in benchmark mode' }
       - name: Compare all saved digits against a directed MPFR reference

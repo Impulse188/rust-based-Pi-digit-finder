@@ -1,10 +1,10 @@
-# PiForge Desktop 4.0
+# PiForge Desktop 4.1
 
 Calculate π, Euler’s number e, or the natural logarithm of 2 or 10. The Rust engine uses parallel CPU workers for every constant and can offload large π multiplications to a dedicated GPU. Digits are truncated. Three decimal places of π give `3.141`.
 
 ## Run on Windows
 
-1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-4.0-Windows-x64** under **Artifacts**.
+1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-4.1-Windows-x64** under **Artifacts**.
 2. Extract the entire ZIP and open **PiForge Desktop.exe**. Keep **piforge.exe** and **libgmp-10.dll** beside it.
 3. Select the constant in the title bar. Enter **Digits per batch**, such as `10M`. Leave **Start after** at zero, or enter a count of decimal places to skip.
 4. For π, choose **Auto**, a detected GPU or **CPU only**. **Use file** checks a decimal prefix during the first batch. **Extra verification** repeats the calculation with Ramanujan’s formula.
@@ -17,9 +17,20 @@ Calculate π, Euler’s number e, or the natural logarithm of 2 or 10. The Rust 
 | Natural logarithm of 2 | `ln2` | 100M | CPU in RAM |
 | Natural logarithm of 10 | `ln10` | 100M | CPU in RAM |
 
-**Fast RAM mode** is on by default for new sessions. It saves verified digit files and skips intermediate disk checkpoints. For π, turn it off before starting to reuse series work across batches. PiForge automatically uses disk checkpoints beyond 1B places of π. The end-position limits are software ceilings. Available memory and disk can constrain a run much sooner.
+For a new π session, the default **Fast RAM mode** uses RAM through 1B places. It switches to **Hybrid RAM + SSD** above 1B through 10B and to reusable checkpoints above 10B. Turn the fast option off before starting if you want series checkpoints from the first batch. Older sessions keep their original storage policy. Limits include any skipped places. Check that your machine has enough memory and storage before a large run.
 
 The optional **GMP 6.3.0** DLL accelerates CPU arithmetic. If it is absent, PiForge falls back to portable Rust arithmetic. The Windows ZIP includes the original GMP source archive, build script, credits and GPL and LGPL license texts in the `GMP` folder.
+
+### Trying for 10 billion places in five minutes
+
+Click **y-cruncher** at the top of the app or open **PiForge CPU.exe**. This optional Windows tool runs Alexander J. Yee’s [official y-cruncher Windows release](https://github.com/Mysticial/y-cruncher/releases/tag/v0.8.7.9547b) as a separate CPU process. It uses the engine’s automatic CPU selection and parallelism. The main PiForge window runs the Rust engine with its own checks, sessions and optional GPU acceleration.
+
+1. Choose **Browse** to select an extracted `y-cruncher.exe`. Alternatively, review the [license](https://www.numberworld.org/y-cruncher/license.html) and choose **Get official build**. The installer checks the downloaded ZIP against a pinned SHA-256 before extracting to `%LOCALAPPDATA%\PiForge\v0.8.7.9547b`. The third-party engine is an optional download. The tool reuses an existing installation on subsequent runs.
+2. Plug in the laptop and close other heavy applications. Start **1B** for a quick estimate or **5B** for a sustained-speed estimate. Use the same power mode throughout. The estimates use approximate ratios from the [published laptop results](https://www.numberworld.org/y-cruncher/). They multiply the 1B time by 13.7–18.2 or the 5B time by 2.15–2.55. A 5B time around 117 seconds or less is encouraging. Memory pressure and thermal limits can change the outcome.
+3. Select **10B • Benchmark without saving digits** for the timed test. Select **10B • Save and verify decimal digits** to write about 10 GB of text and run y-cruncher’s base-conversion and decimal-output checks. Both use RAM and require sufficient free memory. The five-minute target applies to **Compute time**. **Elapsed** includes startup, output and verification.
+4. Use **Open latest run** for the log and any digit file. Each run gets its own folder. These stand-alone runs do not change PiForge batch history or generate Rust checkpoints. The launcher requires a successful spot check at the requested position and a timed result. For saved runs it also checks the verification steps, the first 40 decimal places and the final 50 digits against the calculation log. PiForge’s independent Ramanujan check is available separately in the main app.
+
+The optional CPU tool does not send work to the graphics card. For CUDA or OpenCL, choose a device in the main window. To compare CPU and NVIDIA performance on your machine, run **Benchmark 100M.cmd**.
 
 ### Read progress
 
@@ -43,7 +54,7 @@ Start with any batch size within your limits. Turn on **Adaptive sizing** to fil
 
 PiForge multiplies the last checked batch size by the growth threshold divided by the elapsed seconds, rounding down to whole digits. Growth is limited to 2×. For example, a 10M batch taking 20 seconds suggests 20M, and a 10M batch taking 48 seconds suggests 12.5M. At 60 seconds or more, or when timing data is missing, it holds the size steady. The threshold controls growth and cannot guarantee a completion time.
 
-Suggestions respect the selected constant’s end-position limit and estimated free disk space. RAM batches need disk space for the output. Checkpoint batches also allow for scratch space and saved arithmetic. The desktop estimates 36 bytes per place, or 60 with extra verification, and warns if the estimated RAM exceeds available memory. Actual usage can vary.
+Suggestions respect the selected constant’s end-position limit and estimated free disk space. RAM batches need disk space for the output. Checkpoint batches also allow for scratch space and saved arithmetic. The desktop allows 16 bytes per place for hybrid scratch or 36 for checkpoints, rising to 24 or 60 respectively with extra verification. It checks disk space at hybrid batch boundaries and warns if a RAM batch may exceed available memory. Actual usage can vary.
 
 An applied manual size within the limits overrides the next suggestion once. Growth then uses that batch’s measured time. On reopening, both switches start off and the limits return to their defaults. Enable adaptive sizing to use the last recorded time.
 
@@ -53,7 +64,7 @@ An applied manual size within the limits overrides the next suggestion once. Gro
 - Turn on **Continue automatically** to repeat the selected size or use adaptive suggestions. While running, type a new count and click **Apply** or press **Enter**. A preset queues its value immediately. The change takes effect at the next batch boundary. If an edit is still pending when PiForge is ready to continue, it pauses so you can finish typing. Switch off automatic continuation to finish the active batch and stop. **Stop now** cancels unfinished work after confirmation.
 - Each session has its own folder. Files are named by constant and inclusive decimal positions. Starting at zero with a size of 10M produces digits 1–10,000,000 followed by 10,000,001–20,000,000. Only a file starting at position one includes the integer part and decimal point. Every file ends with LF. Existing outputs are never overwritten.
 - Use **Open folder** to find the results. To resume after closing the app, use **Open session** and select `session.piforge`. PiForge validates SHA-256 checksums, lengths and file order before continuing. Keep the entire folder, including `checks` and any `.piforge-v2` directory. Version 4 opens version 3 sessions as π calculations with checkpoints. Reopening restores the last saved size. Use **New session** to change the constant, starting point, RAM mode or extra verification.
-- RAM runs recalculate to the full end position. Checkpoint runs reuse completed series work, but final arithmetic still scales with the end position. Later batches can take longer. Workspace estimates exclude previous output files and are approximate. If the initial prefix file was selected but the first batch was interrupted, reopening uses the stored offset and any available checkpoints. Select the prefix again in a new session if you need to verify that particular file.
+- RAM and hybrid runs recalculate to the full end position. Checkpoint runs reuse completed series work, but final arithmetic still scales with the end position. Later batches can take longer. Workspace estimates exclude previous output files and are approximate. If the initial prefix file was selected but the first batch was interrupted, reopening uses the stored offset and any available checkpoints. Select the prefix again in a new session if you need to verify that particular file.
 
 ## PowerShell examples
 
@@ -107,15 +118,16 @@ For repeatable laptop results, connect AC power, use the same power mode and clo
 
 ### Measured CPU results
 
-The [comparison run](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/runs/50476725686) used one Linux runner with two AMD EPYC 7763 virtual CPUs. Both versions used the same Rust toolchain, release builds, two workers, RAM mode and the built-in checks. Each 10M run followed a 100k warm-up. Times are single wall-clock observations including conversion, writing and file readback. Peak memory is maximum resident set size reported by GNU time.
+The [4.0 and 4.1 comparison](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/runs/52518047813) used the same four-worker Linux runner (AMD EPYC 9V74), stable Rust, release profiles and RAM mode. Both used CPU arithmetic and the built-in checks. Each 10M run followed a 100k warm-up. Wall time includes conversion, writing and file readback. Peak memory is the maximum resident set size from GNU time.
 
 | Version | Places of π | Elapsed | Peak resident memory |
 |---|---:|---:|---:|
-| 3.4 | 10M | 70.24 s | 252.2 MiB |
-| 4.0 | 10M | 6.20 s | 105.2 MiB |
-| 4.0 | 100M | 97.59 s | 1,053.5 MiB |
+| 4.0 | 10M | 3.34 s | 146.6 MiB |
+| 4.1 | 10M | 3.10 s | 136.6 MiB |
+| 4.0 | 100M | 50.45 s | 1,509.1 MiB |
+| 4.1 | 100M | 48.64 s | 1,287.9 MiB |
 
-At 10M, 4.0 was 11.3× as fast with about 58% less peak resident memory. Both output files matched each other byte for byte and matched the MPFR digest. Only 4.0 was measured at 100M. These numbers describe this runner. Use the included benchmark for the CPU and CUDA comparison on your computer.
+At 100M, elapsed time fell 3.6% and peak memory fell 14.7% in this single comparison. Each pair of results matched byte for byte and passed the independent digest check. These measurements describe this runner. A 10B laptop run and the separate y-cruncher engine have different performance characteristics.
 
 The 100M file contains 100,000,003 bytes. Its SHA-256 matched a separate computation using MPFR 4.2.2, with lower and upper bounds giving identical truncated digits. The [manual benchmark](.github/workflows/benchmark.yml) checks this digest. To regenerate it, run the following from `reference/` on Linux with libmpfr.so.6.
 
@@ -123,7 +135,11 @@ The 100M file contains 100,000,003 bytes. Its SHA-256 matched a separate computa
 python3 -c 'from generate import exact, sha256; print(sha256(b"3."+exact(100000000)[1:]+bytes([10])).hexdigest())'
 ```
 
-### What changed in 4.0
+### What changed in 4.1
+
+RAM and hybrid calculations use tighter bounds on the number of terms. They skip an unused final product while retaining its modular checks. Large balanced CPU multiplications can use another level of parallelism with at least eight workers. The engine reduces temporary storage in Newton iteration, releases large operands earlier, avoids writing surplus decimal padding and inserts the decimal point without shifting the entire wide result. Smaller products can still use a GPU when the full operation exceeds device limits.
+
+### Arithmetic introduced in 4.0
 
 PiForge removes predictable exact factors before multiplying, keeps powers of two as shifts and overlaps the square root with independent series work. CPU workers also share the modular checks. Decimal conversion uses a parallel scaled remainder tree with a shared reciprocal at the top. The GPU now returns packed limbs and carry flags, which reduces the return payload by about 72% for large products. Timing and verification cover the full calculation. Actual speed depends on the workload and the hardware.
 
@@ -160,9 +176,17 @@ A plain digit file cannot reconstruct all the state used by binary splitting. A 
 
 ## SSD workspace and recovery for π
 
-The workspace holds a locked `.piforge-v2` subdirectory. Completed tiles are saved separately until the entire prefix passes arithmetic checks. The program validates formula, range, version, sizes and SHA-256 before using a saved state. Interrupted calculations restart from the completed tiles for the same request. Interrupted final division and conversion restart from the saved sum. Reuse the same directory and command. For a much smaller target use another directory. Keep all checkpoint files until you have verified your output.
+For a one-off calculation, add `--hybrid` to enable RAM with temporary SSD spill. To inspect the estimate without allocating the workspace, run
 
-On 64-bit Windows and Linux the workspace also backs large temporary allocations with local files. The OS controls resident memory. These files are separate from persistent checkpoints. Above one billion total places PiForge defaults to `pi-work` and lowers the mapping threshold from 64 MiB to 8 MiB. Set `PIFORGE_MAP_MIB` to 1 through 1024 to change the threshold. Unsupported mapping reservations may fall back to the heap. The live byte count measures mappings, not physical writes.
+```powershell
+.\piforge.exe 10B --hybrid --work-dir D:\PiScratch --plan
+```
+
+The temporary `.piforge-hybrid` directory has no resumable series state. By default the soft budget for tracked Rust heap allocations is half the available memory capped at 24 GiB. Eligible allocations of at least 8 MiB can spill to disk when the budget is exceeded. Set `PIFORGE_RAM_MIB` to override the budget. Native scratch, small allocations, failed mappings and the OS file cache can increase memory usage. At 10B positions from zero plan for about 170 GB of available SSD space including output, or 250 GB with a second formula. These are estimates.
+
+For checkpoints, omit `--hybrid` and specify `--work-dir`. The workspace holds a locked `.piforge-v2` subdirectory. Completed tiles are saved separately until the entire prefix passes arithmetic checks. The program validates formula, range, version, sizes and SHA-256 before using a saved state. Interrupted calculations restart from the completed tiles for the same request. Interrupted final division and conversion restart from the saved sum. Reuse the same directory and command. For a much smaller target use another directory. Keep all checkpoint files until you have verified your output.
+
+On 64-bit Windows and Linux the workspace also backs large temporary allocations with local files. The OS controls resident memory. These files are separate from persistent checkpoints. Above one billion total places the regular CLI defaults to `pi-work` and lowers the mapping threshold from 64 MiB to 8 MiB. Set `PIFORGE_MAP_MIB` to 1 through 1024 to change the threshold. Unsupported mapping reservations may fall back to the heap. The live byte count measures mappings, not physical writes.
 
 Use a local SSD with sufficient free space. Estimates are approximate. Full verification stores a second series state. A full drive, memory pressure or filesystem limit can interrupt a job. Start with a modest run, check actual usage and use `--plan` before scaling up. At trillion-digit offsets, storage requirements alone can exceed the capacity of a laptop by orders of magnitude.
 
@@ -202,7 +226,7 @@ cargo build --release --locked
 cargo run --release -- 1m --verify
 ```
 
-The Rust executable is in `target/release/`. On 64-bit Windows, build the desktop application next with the included PowerShell script. It uses the .NET Framework 4.8 C# compiler and WPF for the display. The optional `-Test` runs the Windows integration checks, including actual calculation, continuation and recovery.
+The Rust executable is in `target/release/`. On 64-bit Windows, build the desktop application next with the included PowerShell script. It uses the .NET Framework 4.8 C# compiler, WPF for the main display and Windows Forms for the optional CPU tool. Run `y-cruncher.cmd` from a source checkout to build and open just the CPU tool. The optional `-Test` on `build.ps1` runs the Windows integration checks, including actual calculation, continuation and recovery.
 
 ```powershell
 .\desktop\build.ps1 -Test

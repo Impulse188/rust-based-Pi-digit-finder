@@ -65,6 +65,13 @@ namespace PiForge.External {
             if (m.Success && Double.TryParse(m.Groups[1].Value.Replace(',','.'),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out time) && time>0) return time;
             return 0;
         }
+        // The built-in spot check is independent of both timing and file output.
+        public static bool SpotChecked(string log, long digits) {
+            var results = Regex.Matches(log, @"(?im)^[ \t]*Spot Check:[ \t]*(.*?)\r?$");
+            if (results.Count != 1) return false;
+            string expected = "Good through " + digits.ToString("N0",CultureInfo.InvariantCulture);
+            return results[0].Groups[1].Value.Trim() == expected;
+        }
         public static string Duration(double s) {
             return TimeSpan.FromSeconds(s).ToString(@"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture);
         }
@@ -104,10 +111,13 @@ namespace PiForge.External {
             double seconds=ReadTime(log);
             if (seconds<=0 || Regex.IsMatch(log,@"(?i)verification failed|computation failed|failed verification|computation aborted"))
                 throw new IOException("No successful timed result confirmed. Review PiForge-run.log.");
+            long digits = Int64.Parse(size.Substring(0,size.Length-1), CultureInfo.InvariantCulture)
+                * (size.EndsWith("m") ? 1000000L : 1000000000L);
+            if (!SpotChecked(log, digits))
+                throw new IOException("No successful spot check for the requested digit count. Inspect PiForge-run.log.");
             if (save) {
                 if (!log.Contains("Verifying Decimal Output:") || !log.Contains("Verifying Base Conversion:"))
                     throw new IOException("Output verification could not be confirmed. Check PiForge-run.log.");
-                long digits = Int64.Parse(size.Substring(0,size.Length-1), CultureInfo.InvariantCulture) * (size.EndsWith("m") ? 1000000L : 1000000000L);
                 var files = new DirectoryInfo(dir).GetFiles("*",SearchOption.AllDirectories);
                 var output = files.FirstOrDefault(f=>f.Length >= digits + 2 && f.Name != "PiForge-run.log");
                 if (output==null) throw new IOException("Expected decimal file was not found. Inspect the run folder.");
@@ -117,8 +127,17 @@ namespace PiForge.External {
                     string value=Regex.Replace(Encoding.ASCII.GetString(prefix,0,n),@"\s","");
                     if (!value.StartsWith("3.1415926535897932384626433832795028841971",StringComparison.Ordinal))
                         throw new IOException("Unexpected decimal prefix. Inspect the run folder.");
+                    // Read just the tail. y-cruncher has already verified the full file.
+                    f.Seek(-prefix.Length,SeekOrigin.End);
+                    n=f.Read(prefix,0,prefix.Length);
+                    string tail=Regex.Replace(Encoding.ASCII.GetString(prefix,0,n),@"\s","");
+                    var row=Regex.Match(log,@"(?m)^[ \t]*((?:[0-9]{10}[ \t]+){5}):[ \t]*" +
+                        digits.ToString("N0",CultureInfo.InvariantCulture) + @"[ \t]*\r?$");
+                    string last=Regex.Replace(row.Groups[1].Value,@"\s","");
+                    if (!row.Success || last.Length!=50 || !tail.EndsWith(last,StringComparison.Ordinal))
+                        throw new IOException("Last 50 digits differ from the calculation log. Inspect the run folder.");
                 }
-                update("Output found and prefix checked. See the y-cruncher log for conversion verification.");
+                update("Output checked against the first 40 decimal places and the final 50 digits in the log.");
             }
             return seconds;
         }
@@ -217,7 +236,9 @@ namespace PiForge.External {
             folder.Text=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"PiForge","y-cruncher");
             string local=YC.Find(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"y-cruncher"));
             engine.Text=local ?? YC.Find(YC.Cache) ?? "";
-            Print("Choose an existing official executable or get " + YC.Tag + " from GitHub.");
+            ActiveControl=mode;
+            Print(String.IsNullOrEmpty(engine.Text) ? "Choose an existing official executable or get " + YC.Tag + " from GitHub." :
+                "Engine selected. Choose a calculation and press Start.");
             Print("Auto CPU selection and default parallelism. No GPU work during these runs.");
             Print("For 10B, close memory-heavy programs. Saved digits need about 10 GB of free disk.");
             timer.Interval=100;
@@ -279,6 +300,10 @@ namespace PiForge.External {
         [STAThread] static int Main(string[] args) {
             if (args.Length==1 && args[0]=="--test") {
                 return YC.ReadTime("Total Computation Time:     91.125 seconds")==91.125 &&
+                    YC.SpotChecked("Spot Check: Good through 10,000,000,000\r\n",10000000000L) &&
+                    !YC.SpotChecked("Spot Check: Good through 1,000,000,000",10000000000L) &&
+                    !YC.SpotChecked("Spot Check: Failed",10000000000L) &&
+                    !YC.SpotChecked("",10000000000L) &&
                     YC.Args("10b",true,"d:\\test path").Contains("-verify:1") &&
                     YC.Args("1b",false,"d:\\a").EndsWith("-od:0") ? 0:1;
             }

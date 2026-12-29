@@ -1,6 +1,6 @@
 # How PiForge checks the final decimal place
 
-PiForge 4.0 works at extra precision, checks whether discarding the extra digits gives an unambiguous truncation and retries if necessary. The bounds below assume correct integer operations. Independent checks help detect arithmetic, conversion and storage faults.
+PiForge 4.1 computes through decimal position d, including skipped places, with g extra guard digits. At working precision w = d + g it checks whether discarding those digits gives an unambiguous truncation and retries if necessary. The bounds below assume correct integer operations. Independent checks help detect arithmetic, conversion and storage faults.
 
 ## Two formulas for π
 
@@ -20,7 +20,10 @@ pi   = K / S
 | p(k), k > 0 | (6k-5)(2k-1)(6k-1) | (4k-3)(2k-1)(4k-1) |
 | q(k), k > 0 | (640320³/24) k³ | (396⁴/8) k³ |
 | K | 426880 √10005 | 9801 √200 / 40 |
-| Terms n at working precision w | ceil((w+2)/14) | ceil((w+1)/7) |
+| Checkpoint term count n₀ | ceil((w+2)/14) | ceil((w+1)/7) |
+| Tighter candidate n₁ | ceil(1000(w+3)/14181) | ceil(1000(w+2)/7982) |
+
+RAM and hybrid runs use n = min(n₀, n₁). Checkpoints retain n₀ for compatibility with saved intervals and can reuse a longer verified sum. At 10 billion places with 16 guards, the reduced tree uses 705,168,890 Chudnovsky terms or 1,252,818,845 Ramanujan terms.
 
 Set p(0) = q(0) = 1. A leaf has P = p(k), Q = q(k), T = p(k)(A + Bk). Each block stores the magnitude of its signed numerator T. When two adjacent blocks are joined,
 
@@ -32,9 +35,9 @@ T = T_left Q_right ± P_left T_right
 
 Subtract only for the alternating series when the left block has odd length. Its terms decrease strictly in magnitude, so a block has the sign of its first term. The root over [0,n) gives S_n = T/Q. Large subtrees and independent products at the top of the tree run in parallel. All calculations of digits use integers.
 
-### Smaller operands in RAM
+### Smaller operands in RAM and hybrid mode
 
-In RAM mode, PiForge handles k = 0 separately. For positive indices, it can remove a common factor from all three merged integers before multiplying. If C divides both P_left and Q_right, replacing these two values by P_left/C and Q_right/C divides P, Q and both terms of T by C. The ratio T/Q and the factor P/Q applied to the next block stay exact.
+PiForge handles k = 0 separately. For positive indices, it can remove a common factor from all three merged integers before multiplying. If C divides both P_left and Q_right, replacing these two values by P_left/C and Q_right/C divides P, Q and both terms of T by C. The ratio T/Q and the factor P/Q applied to the next block stay exact.
 
 To find such divisors without a large greatest-common-divisor calculation at every merge, define O(m) as m! with all powers of 2 removed. Let R(m) equal O(m) for Ramanujan. For Chudnovsky also remove every factor of 3 from O(m). Then
 
@@ -53,13 +56,27 @@ v₂(Q) = (h − l) v₂(c) + 3 (v₂((h−1)!) − v₂((l−1)!))
 v₂(j!) = j − popcount(j)
 ```
 
-Here c is the constant multiplying k³ in q(k), with v₂(c) = 15 or 5 respectively for Chudnovsky or Ramanujan. The engine restores the shift on T_left Q_right at each merge and on Q at the root. It then includes k = 0. Checkpoint mode retains the full original triple for exact future extensions.
+Here c is the constant multiplying k³ in q(k), with v₂(c) = 15 or 5 respectively for Chudnovsky or Ramanujan. The engine restores the shift on T_left Q_right at each merge and on Q at the root. It then includes k = 0.
+
+The final ratio needs only T and Q. Along the rightmost branch, merges of at least 4,096 terms keep just two residues of P. Each left child still supplies its exact P for the cross product. Multiplying its residues after cancellation by the right child's residues gives the reduced P for the audit. Checkpoint mode retains the full original triple for future extensions.
 
 ### Parallel work
 
-Rayon distributes independent subtrees and products across CPU workers. For large merges, PiForge can run products in sequence and release operands after their last use to limit peak scratch space. On multiple workers at working precisions from 100,000 through 150,000,000 places, the RAM path overlaps the independent square root with the series. That root time then falls within the series stage.
+Rayon distributes independent subtrees and products across CPU workers. For large merges, PiForge can run products in sequence and release operands after their last use to limit peak scratch space. With multiple workers and 100,000 ≤ w ≤ 150,000,000, RAM and hybrid runs overlap the independent square root with the series. Above one billion places of working precision, PiForge shortens the ratio before allocating root scratch.
 
-An optional x64 backend uses GMP for eligible limb products, squares and divisions. Rust owns the buffers. Malachite handles operations outside the backend's size limits and supplies the portable path when GMP is unavailable or `PIFORGE_PORTABLE` is set. Both paths feed the same arithmetic checks.
+The optional x64 GMP backend limits a native product to 2²⁴ combined 64-bit limbs on Windows and 2²⁷ on Linux. The same limits apply to the dividend for native division. Rust can split products through 2²⁷ combined limbs into smaller calls. For x = x₀ + B x₁ and y = y₀ + B y₁ with B a power of 2⁶⁴, the middle coefficient is
+
+```text
+x₀ y₁ + x₁ y₀ = x₀ y₀ + x₁ y₁ − (x₀ − x₁)(y₀ − y₁).
+```
+
+When y₁ = 0, two products suffice. With at least eight workers, eligible products of at least 2²⁰ combined limbs can run one split in parallel, subject to a shared limit of 2²⁷ input limbs. Malachite handles operations outside the backend's limits and supplies the portable path when GMP is unavailable or `PIFORGE_PORTABLE` is set. Both paths use the same arithmetic checks.
+
+### Hybrid storage estimates
+
+On 64-bit Windows and Linux, `--hybrid` supports π through d = 10,000,000,000. It uses temporary file mappings without saving series checkpoints. The soft heap budget defaults to half the available memory rounded down to MiB, capped at 24 GiB, or zero if unavailable. `PIFORGE_RAM_MIB` accepts 0 through 1,048,576. Rust heap blocks of at least 64 KiB count against the budget. Eligible blocks from 8 MiB upward can spill to disk when they exceed it. `PIFORGE_MAP_MIB` sets this threshold from 1 through 1,024 MiB.
+
+The allocator can fall back to the heap if mapping fails. Native scratch, smaller allocations and OS caching also affect physical memory use. Peak mapped bytes measure simultaneous reservations. Actual SSD writes depend on paging. For `--hybrid --plan`, allow roughly 16d bytes of scratch, or 24d with `--verify` or `--check`, plus output space. At 10 billion places these estimates are 160 GB and 240 GB. Actual peaks vary.
 
 ## A bound for the discarded π tail
 
@@ -69,16 +86,25 @@ For k ≥ 2, the ratio of the linear factors (A+Bk)/(A+B(k−1)) is below k/(k�
 (1 − 3/(4k))(1 − 1/(2k)) ≤ 1 − 1/k.
 ```
 
-It follows that u(k)/u(k−1) is below 72/(640320³/24) < 10⁻¹⁴ for Chudnovsky and below 32/(396⁴/8) < 10⁻⁷ for Ramanujan. Direct substitution gives u(1) < 3 × 10⁻⁷ and u(1) < 3 × 10⁻⁵ respectively.
+Thus u(k)/u(k−1) < 1/R where R is c divided by the leading coefficient of p. The tests verify R^1000 > 10^h with integer powers.
 
-- **Chudnovsky.** By the alternating series bound, |S−S_n| < 3 × 10^(7−14n). Both sums exceed 10⁷ and K < 5 × 10⁷.
-- **Ramanujan.** By a geometric tail bound, |S−S_n| < 4 × 10^(2−7n). Both sums exceed 1000 and K < 3500.
+| Formula | R | h | Upper bound on u(1) | Lower bound on S and S_n | Upper bound on K |
+|---|---:|---:|---:|---:|---:|
+| Chudnovsky | 151,931,373,056,000 | 14,181 | 3 × 10⁻⁷ | 10⁷ | 5 × 10⁷ |
+| Ramanujan | 96,059,601 | 7,982 | 3 × 10⁻⁵ | 1000 | 3500 |
 
-In each case the error in K/S from truncating the series is K |S−S_n| / (S S_n). After scaling by 10^w and using the term counts above, the error is below 15 × 10^(w−14n) ≤ 0.15 or 1.4 × 10^(w−7n) ≤ 0.14.
+The first omitted term is at most u(1) R^(1−n). This bounds the alternating tail directly. For Ramanujan, multiply by 1/(1−1/R) to bound the positive tail. Substitution into the scaled error E = 10^w K |S−S_n| / (S S_n) gives
+
+```text
+Chudnovsky   E < 23 × 10^(w − 14.181n)
+Ramanujan    E < 11 × 10^(w −  7.982n).
+```
+
+At n₁ these bounds are at most 0.023 and 0.11. For n₀, use the same tail argument with the weaker ratios 10⁻¹⁴ and 10⁻⁷. It gives E < 15 × 10^(w−14n₀) ≤ 0.15 and E < 1.4 × 10^(w−7n₀) ≤ 0.14 respectively. Either count therefore suffices, even at small w.
 
 ## Certifying the requested truncation
 
-Let d be the requested places, g the guard count and w = d + g. Write K = a √D / b as in the table. The engine computes
+Write K = a √D / b as in the table. The engine computes
 
 ```text
 s = floor(sqrt(D × 10^(2w)))
@@ -87,9 +113,9 @@ y = floor(a s Q' / (b T'))
 
 For the final division only, the program may discard the same number of low binary words from Q and T. It checks the high and low parts against the original residues. Let Q′ and T′ denote the retained integers. With no shift this step is exact. Otherwise Q′ has at least ceil(3.322w / 64) + 2 limbs, giving Q′ ≥ 2^64 × 10^w. Because T ≥ Q, T′ ≥ Q′. Write the original ratio as (Q′ + u)/(T′ + v) for 0 ≤ u,v < 1. The relative change is at most 1/Q′ + 1/T′. The scaled approximation before this step is below 4 × 10^w, so shifting contributes at most 8 / 2^64 absolute error.
 
-Replacing the scaled square root by its floor adds an error of less than a/(b S_n). That is below 0.043 for Chudnovsky and 0.25 for Ramanujan. The combined error before the last floor is strictly less than one. Consequently floor(π × 10^w) belongs to {y−1, y, y+1}.
+Replacing the scaled square root by its floor adds an error of less than a/(b S_n). That is below 0.043 for Chudnovsky and 0.25 for Ramanujan. The combined error before the last floor is below 0.15 + 0.25 + 8 / 2^64 < 1. Consequently floor(π × 10^w) belongs to {y−1, y, y+1}.
 
-Dropping g digits yields the same prefix for all three integers unless the guard digits are all zeros or all nines. PiForge checks both cases and retries with 16, 32, 64, 128 and finally 256 guard digits. Persistent ambiguity stops the calculation without publishing a result. The bound assumes correct integer arithmetic and correct implementation of the formulas.
+Dropping g digits yields the same prefix for all three integers unless the guard digits are all zeros or all nines. PiForge starts with 16 guards and retries either ambiguous case with 32, 64, 128 and finally 256. Persistent ambiguity stops the calculation without publishing a result.
 
 ## Decimal prefix and exact continuation for π
 
@@ -147,13 +173,12 @@ Each summand contributes less than one scaled unit each from the omitted tail, t
 ## Detecting computation and storage errors
 
 - A separate recurrence checks P, Q and T modulo both 2⁶¹ − 1 and 2⁶¹ − 31. Both primes exceed the largest individual factorial factor through the input ceiling. For π, each worker advances the cubic coefficients by finite differences and checks consecutive terms from left to right using their global signs. PiForge combines the summaries in order. It restores cancelled factors modulo both primes before comparing to the unreduced recurrence. Each extra constant has its own recurrence check.
-- The program checks the remainder ranges for square root and division and verifies the corresponding identities modulo both primes. It compares the converted decimal digits with the binary integer using the same primes. Workers audit independent blocks, weighting each by its position in base 10 or base 2⁶⁴.
+- The program checks the remainder ranges for square root and division and verifies the corresponding identities modulo both primes. It compares the converted decimal digits with the binary integer using the same primes. Workers audit independent blocks, weighting each by its position in base 10 or base 2⁶⁴. Since 2⁶⁴ reduces to 8 and 248 respectively, a worker can accumulate seven limbs at a time in a 128-bit integer before reducing.
 - For π, any overlap with the first 1,000 fractional digits must match the embedded MPFR reference. For e and the logarithms, PiForge compares up to the first 100 fractional digits and the integer part with the corresponding built-in reference.
 - Optional full verification of π compares the two formulas byte for byte. They share the big-integer library and splitting code. Modular checks can miss errors that leave both residues unchanged. Neither check rules out all software or hardware faults.
 - A new file is synchronized and read back before publication. The comparison validates every byte, including the final newline.
 
 The test vectors in `reference/testsums.txt` were generated from separately rounded lower and upper MPFR bounds on π. Converting both bounds downward to the requested decimal precision gave identical digits. The SHA-256 values cover the leading 3, any point and fractional digits, and a single LF. For reproducibility, `reference/generate.py` regenerates the vectors on 64-bit Linux with Python 3 and libmpfr.so.6. Run it from a scratch directory if you want to preserve existing reference files.
-
 
 ## Exact GPU multiplication
 
@@ -174,31 +199,42 @@ The device workspace requires 32N bytes, at most 2 GiB. CUDA uses at most half t
 
 ## Fixed-point root and division
 
-Eligible Chudnovsky calculations use fixed-point iterations with CPU or GPU multiplication. Both paths keep the same truncation bound and audits. All operations below use integers. In each case an approximation proposes a candidate. The remainder determines whether it can be used.
+With GMP active, both π formulas use a fixed-point root for 100,000 ≤ w ≤ 10,000,000,256. Chudnovsky can also use it with an active GPU from w = 100,000. Individual products can run on the CPU when a larger operation exceeds device capacity. Both iterations below use a direct base case at n ≤ 131,072 bits and otherwise recurse at m = ceil(n/2) + 16.
 
 ### Root
 
-Let A = 10^w, F = 10005 and n be the bit length of A plus 64. Approximate 2^n / √F by Newton iteration. At precision m ≈ n/2 + 16 let v approximate 2^m / √F. The next estimate is
+Let A = 10^w, F = 10005 for Chudnovsky or 200 for Ramanujan, and n = bits(A) + 64. The base estimate of 2^n / √F is the integer square root of floor(2^(2n) / F). At higher precision, let v be the recursive result at m bits. Separating the exact leading part of Newton's update keeps the second product small.
 
 ```text
-floor(v (3 × 2^(2m) − F v²) / 2^(3m + 1 − n)).
+Δ = 2^(2m) − F v²
+V = v × 2^(n−m) + floor(v Δ / 2^(3m+1−n))
 ```
 
-At small precision use the integer square root of floor(2^(2m) / F). Multiplying the resulting inverse root by A F and shifting right by n proposes s. In the implementation, the product uses 5^w and the shift is n − w, cancelling 2^w exactly. The radicand is reconstructed by shifting F × (5^w)² left by 2w bits. Evaluate r = F A² − s² and allow one increment of s with the corresponding subtraction of 2s + 1 from r. The result must satisfy 0 ≤ r ≤ 2s. The root audit then independently checks the identity in both residue fields.
+The estimate stays below or equal to the target. If 0 ≤ 2^m / √F − v < 2, expanding the update bounds its error before flooring by 6 √F × 2^(n−2m) < 1. Flooring costs less than one, so the error stays below two by induction.
+
+PiForge proposes s = floor(V F 5^w / 2^(n−w)) and computes r = F (5^w)² 2^(2w) − s². The inverse-root error costs less than 2F / 2^64 before flooring. At most one increment of s is needed, subtracting 2s + 1 from r using the old s. Acceptance requires 0 ≤ r ≤ 2s. The audit also checks the identity modulo both primes.
 
 ### Division
 
-For a b-bit positive divisor d and x < 2^(2b), let D = d × 2^64 and n = b + 64. Use Newton iteration to approximate 2^(2n) / D from below. With m ≈ n/2 + 16, v is the recursively computed reciprocal of the leading m bits of D. The unrounded update at the higher precision is
+For a positive b-bit divisor d with b ≥ 64 and dividend x < 2^(2b), set D = d × 2^64 and n = b + 64. Approximate 2^(2n) / D from below, using integer division at the base case. Let v be the reciprocal computed recursively for the leading m bits of D.
 
 ```text
-v (2^(n+m+1) − D v) / 2^(2m).
+Δ = 2^(n+m) − D v
+C = floor(Δ / 2^(m−8))
+I = v × 2^(n−m) + floor(v C / 2^(m+8))
 ```
 
-The code drops m − 8 low bits from the second factor and shifts the product by m + 8 bits. Lower precision uses direct integer division. If the resulting reciprocal is I, the proposed quotient is floor(floor(x / 2^(b−64)) I / 2^(b+128)). Compute r = x − q d, increment q at most once and reduce r accordingly. A negative remainder or one still at least d stops the calculation. The accepted identity x = q d + r with 0 ≤ r < d uniquely determines both values.
+The correction can be negative. Both floors then round its magnitude upward. Keeping eight additional bits in C limits the error of the first truncation to 2⁻⁷ in I because v ≤ 2^(m+1).
+
+The base case loses less than one unit. Taking the leading m bits of D raises the exact lower-precision reciprocal by less than four units, so by induction v differs from 2^(n+m)/D by at most four. Before truncating, Newton's update undershoots the target by at most 16 × 2^(n−2m). Including both floors, the error is below 16 × 2⁻³² + 2⁻⁷ + 1 < 2.
+
+PiForge proposes q = floor(floor(x / 2^(b−64)) I / 2^(b+128)). The discarded dividend bits and reciprocal error together cost less than 2⁻⁶² before the last floor. Compute r = x − q d and, if r ≥ d, increment q once and subtract d from r. Acceptance requires 0 ≤ r < d. The final π division uses this method for eligible Chudnovsky GPU runs with at least floor(w/2) fractional columns including guards. Other runs use direct integer division.
 
 ## Parallel decimal conversion
 
-For widths of at least 100,000 fractional places including guards, the CPU and GPU paths use a [scaled remainder tree](https://www.numberworld.org/y-cruncher/internals/radix-conversion.html). PiForge pads the integer on the left so it can split into equal blocks. The first split uses an integer division by 10^k where k is half this padded width. Both halves reuse one reciprocal. Further splits each take one multiplication by a shared power of five, shifts and a small rounding adjustment.
+For at least 100,000 fractional columns including guards, PiForge uses a [scaled remainder tree](https://www.numberworld.org/y-cruncher/internals/radix-conversion.html). For W digit columns, choose the smallest power of two L ≥ ceil(W/384) and give each leaf ceil(W/L) digits. The excess leading positions are virtual zeros.
+
+The first split divides by 10^k, where k is half the padded width. To check the remainder, multiply the quotient by 5^k and shift left by k. The two halves share one reciprocal. Above 500 million columns, the engine normalizes them in sequence. It releases the divisor and reciprocal before allocating the W-byte output buffer.
 
 ### Starting with a safe margin
 
@@ -208,9 +244,7 @@ For a block of n digits holding the integer X, set p = bits(10^n) + 32 and repre
 Y / 2^p = (X + e) / 10^n,    0 < e < 1.
 ```
 
-Here e denotes a local offset. Changing Y by one changes e by δ = 10^n / 2^p, with 2⁻³³ ≤ δ < 2⁻³². For each initial half use Y = floor((2X+1) I / 2^(p+1)), with I approximating 2^(2p) / 10^n from below. The CPU can compute the floor of I directly by cancelling the powers of two. With the Newton method above, I is less than two units below the exact reciprocal.
-
-To see this last bound, use the division notation D, n and m from the previous section. At the base case the floor loses less than one. Replacing D by its leading m bits raises the exact lower-precision estimate by less than four units. By induction the recursive value v differs from 2^(n+m)/D by at most four. The unrounded Newton update undershoots the target by at most 16 × 2^(n−2m). Truncating the correction adds at most 2⁻⁷, and flooring adds less than one. Their sum is below two. Thus the initial e differs from 1/2 by less than 2⁻³⁰, including the floor of Y.
+Changing Y by one changes the local offset e by δ = 10^n / 2^p, with 2⁻³³ ≤ δ < 2⁻³². For each initial half use Y = floor((2X+1) I / 2^(p+1)). Here I approximates 2^(2p) / 10^n from below. The CPU can obtain its floor directly as floor(2^(2p−n) / 5^n). The Newton method above loses less than two units. Including the floor of Y, the initial e differs from 1/2 by less than 2⁻³⁰.
 
 ### Preserving every digit
 
@@ -220,6 +254,8 @@ For n = 2k, write X = A × 10^k + B, with 0 ≤ B < 10^k. Then
 Y × 5^k / 2^(p−k) = A + (B + e)/10^k.
 ```
 
-Truncate the fractional part to the child precision to obtain the low child. This decreases its offset by less than 2⁻³². The same fractional part is the high child's offset before rounding. Its leading bit tells which side of 1/2 it occupies. Truncate the original Y/2^p to the child precision, then add 128 units for the lower half or subtract 128 for the upper half. This places the high child's offset at least 127 × 2⁻³³ from either boundary. Even 44 successive low-child steps, more than the supported maximum requires, cannot erase that margin. Long runs of zeros and nines therefore stay on the correct side of each boundary.
+For the low child, only the fractional part matters. Reducing Y modulo 2^(p−k) before multiplying by 5^k changes the expression by an integer, preserving both the fraction and its leading bit. Truncate the fraction to the child precision. This decreases its offset by less than 2⁻³². The same fractional part is the high child's offset before rounding. Its leading bit tells which side of 1/2 it occupies. Truncate the original Y/2^p to the child precision, then add 128 units for the lower half or subtract 128 for the upper half. This places the high child's offset at least 127 × 2⁻³³ from either boundary. Even 44 successive low-child steps, more than the supported maximum requires, cannot erase that margin. Long runs of zeros and nines therefore stay on the correct side of each boundary.
 
-At leaves of up to 384 digits, the CPU left-aligns the binary fraction on a 64-bit word boundary and multiplies by powers of ten to extract up to 19 digits per pass. Each worker writes to its own part of the output buffer. PiForge checks all padding digits before removing them, verifies the count of requested fractional positions and audits the assembled digits against the binary integer modulo both primes.
+At leaves of up to 384 digits, the CPU left-aligns the binary fraction on a 64-bit word boundary and multiplies by powers of ten to extract up to 19 digits per pass. Workers write directly to disjoint slices of the output. A leaf overlapping virtual padding checks the omitted digits for zero in a local buffer. Progress counts only requested fractional positions.
+
+For a full wide π result the buffer starts with `03`, reserving one real column for the decimal point. The extra zero preserves the integer for the modular audit. After checking both residues and the guards, PiForge replaces `03` with `3.` in place. A fractional slice needs no such prefix.
