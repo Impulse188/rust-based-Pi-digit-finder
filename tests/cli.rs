@@ -292,3 +292,16 @@ fn hybrid_spills_and_checks_the_same_digits_without_checkpoints() {
     assert_eq!(entries.len(),1);
     assert_eq!(entries[0], "job.lock");
 }
+
+#[test]
+fn native_speed_test_keeps_no_digit_file_and_checks_every_block() {
+    for size in ["100000", "1300003"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = pi().current_dir(tmp.path()).args([size, "--cpu", "--speed-test", "-j", "2"]).output().unwrap();
+        let row = String::from_utf8(success(out)).unwrap();
+        assert_eq!(row.lines().count(), 1);
+        assert!(row.starts_with(&format!("PASS  Native π  |  {size} places  |  ")));
+        assert!(row.trim_end().ends_with("  |  0 GPU products"));
+        assert_eq!(tmp.path().read_dir().unwrap().count(), 0);
+    }
+}

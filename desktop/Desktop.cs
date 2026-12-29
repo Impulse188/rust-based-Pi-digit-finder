@@ -187,6 +187,13 @@ namespace PiForge
                 } catch (Exception e) { Error(e); }
             };
             B("New").Click += delegate { Reset(); };
+            B("SpeedTest").Click += delegate {
+                if (!B("SpeedTest").IsEnabled || Running || Loading || Data != null || !Pi) return;
+                try {
+                    var test = new SpeedTest(Window, Session.Parse(Box("Amount").Text, false), Root, Device);
+                    test.Dialog.ShowDialog();
+                } catch (Exception ex) { Error(ex); }
+            };
             B("Run").Click += async delegate {
                 if (Running) AskStop(false);
                 else if (Loading) cancel.Cancel();
@@ -289,7 +296,7 @@ namespace PiForge
             bool compact = height < 780;
             bool shortView = height < 725;
             U<Border>("ControlsCard").Padding = new Thickness(21, compact ? 13 : 20, 21, compact ? 13 : 20);
-            B("Run").Margin = new Thickness(0, compact ? 10 : 18, 0, 0);
+            U<DockPanel>("Actions").Margin = new Thickness(0, compact ? 10 : 18, 0, 0);
             U<StackPanel>("Heading").Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
             T("ContinueHint").Visibility = shortView ? Visibility.Collapsed : Visibility.Visible;
             T("VerifyHint").Visibility = shortView || !Pi ? Visibility.Collapsed : Visibility.Visible;
@@ -402,6 +409,7 @@ namespace PiForge
         {
             if (scanning || Running || Loading) return;
             scanning = true;
+            Refresh();
             B("Rescan").IsEnabled = false;
             T("ScanText").Text = "Scanning…";
             scanError = null;
@@ -416,6 +424,7 @@ namespace PiForge
                 T("ScanText").Text = "Refresh";
                 scanning = false;
                 PickDevice(Device);
+                Refresh();
             }
         }
 
@@ -458,7 +467,7 @@ namespace PiForge
             }
         }
 
-        static string Bytes(long size)
+        internal static string Bytes(long size)
         {
             string[] units = { "B", "KB", "MB", "GB", "TB", "PB" };
             int j = 0;
@@ -497,12 +506,13 @@ namespace PiForge
             string save = Data == null ? Root : Data.Folder;
             T("SaveName").Text = new DirectoryInfo(save).Name;
             B("Browse").ToolTip = B("OpenFolder").ToolTip = save;
-            bool valid = false;
+            bool valid = false, fresh = false;
             long size = 0;
             try {
                 size = Session.Parse(Box("Amount").Text, false);
                 long start = Running && Meter != null ? Meter.End :
                     Data == null ? Session.Parse(Box("Offset").Text, true) : Data.Next;
+                fresh = Prefix == null && start == 0;
                 if (Pi && start + size > Session.RamLimit) {
                     if (start + size > Session.HybridLimit || (Data != null && !Data.HybridEnabled)) {
                         C("FastRam").Visibility = Visibility.Collapsed;
@@ -554,6 +564,14 @@ namespace PiForge
                 btn.Foreground = active ? Mint : Muted;
             }
             B("Run").IsEnabled = (valid && (!Pi || Device != unavailable)) || busy;
+            var speed = B("SpeedTest");
+            speed.Visibility = Pi && Data == null && !busy ? Visibility.Visible : Visibility.Collapsed;
+            speed.IsEnabled = Pi && unlocked && fresh && !scanning && Device != unavailable && SpeedTest.Supports(size);
+            speed.ToolTip = !fresh ? "Remove the prefix and set Start after to 0." :
+                scanning ? "Scanning compute devices…" :
+                Device == unavailable ? "Choose an available compute device." :
+                !SpeedTest.Supports(size) ? "Enter 100K to 10B digits for a speed test." :
+                "Time one checked π calculation without saving digits. Uses this size, device and scratch location.";
             B("Run").Background = busy ? Coral : Mint;
             B("Run").Foreground = busy ? Pink : Dark;
             T("RunIcon").Text = busy ? "\uE71A" : "\uE768";
@@ -661,7 +679,7 @@ namespace PiForge
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern bool GetDiskFreeSpaceEx(string folder, out long available, IntPtr total, IntPtr free);
 
-        static long AvailableSpace(string folder)
+        internal static long AvailableSpace(string folder)
         {
             // A mounted SSD can have a different capacity from the drive root.
             long available;

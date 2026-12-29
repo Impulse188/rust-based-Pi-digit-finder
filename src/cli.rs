@@ -15,6 +15,7 @@ PiForge  |  Calculate and check decimal digits of pi, e, ln(2) and ln(10)
   piforge DIGITS [--start COUNT] [--prefix FILE] [--work-dir DIR] [--plan]
   piforge DIGITS --check FILE [--threads N] [--quiet]
   piforge DIGITS --benchmark [--threads N]
+  piforge DIGITS --speed-test [--cuda | --gpu | --cpu] [--threads N]
 
 DIGITS counts new decimal places. Examples: 50, 100_000, 500k, 1m, 1B, 3.14T
 The result is truncated. The default file is NAME-DIGITS.txt in this folder.
@@ -35,6 +36,8 @@ The result is truncated. The default file is NAME-DIGITS.txt in this folder.
       --stdout        Send just the digits and one newline to standard output.
       --verify        Also recompute every digit with Ramanujan's formula.
       --check FILE    Check an existing file with Ramanujan's formula.
+      --speed-test    Time one checked native pi run (100k through 10B).
+                      No output file. Above 1B use temporary SSD scratch.
       --benchmark     Compare CPU and GPU runs without writing a file.
       --gpu           Require a dedicated GPU. Prefer CUDA, then OpenCL.
       --cuda          Require a dedicated NVIDIA GPU through native CUDA.
@@ -60,6 +63,7 @@ pub enum Target {
     Stdout,
     Check(PathBuf),
     Benchmark,
+    Speed,
 }
 
 #[derive(Debug)]
@@ -327,12 +331,14 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
                     .filter(|n| (1..=256).contains(n))
                     .ok_or("use --threads with a number from 1 to 256")?;
             }
-            "-o" | "--output" | "--check" | "--stdout" | "--benchmark" => {
+            "-o" | "--output" | "--check" | "--stdout" | "--benchmark" | "--speed-test" => {
                 if target.is_some() {
                     return Err("choose just one output, check or benchmark mode".into());
                 }
                 let dest = if arg == "--benchmark" {
                     Target::Benchmark
+                } else if arg == "--speed-test" {
+                    Target::Speed
                 } else if arg == "--stdout" {
                     Target::Stdout
                 } else {
@@ -354,6 +360,16 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
         }
     }
     let digits = count.ok_or("supply the number of decimal places. See --help")?;
+    if matches!(&target, Some(Target::Speed)) {
+        if !(100_000..=10_000_000_000).contains(&digits) {
+            return Err("--speed-test supports 100k through 10B decimal places".into());
+        }
+        if offset.is_some() || prefix.is_some() || verify || plan || resume
+            || constant.is_some_and(|c| c != Constant::Pi) {
+            return Err("--speed-test requires a fresh pi run without --start, --prefix, --resume, --verify or --plan".into());
+        }
+        hybrid |= digits > 1_000_000_000 || work.is_some();
+    }
     if hybrid {
         if resume { return Err("--hybrid cannot resume a checkpoint. Use --work-dir for scratch".into()); }
         work.get_or_insert_with(|| PathBuf::from("pi-work"));
@@ -526,6 +542,15 @@ mod tests {
     fn rejects_conflicts_and_missing_values() {
         for s in [
             "10 --benchmark --work-dir dir",
+            "1 --speed-test",
+            "10000000001 --speed-test",
+            "1M --speed-test --verify",
+            "1M --speed-test --plan",
+            "1M --speed-test --constant e",
+            "1M --speed-test --resume disk",
+            "1M --speed-test --start 1",
+            "1M --speed-test --benchmark",
+            "1M --speed-test -o pi.txt",
             "1 --hybrid --resume disk",
             "1 --hybrid --constant e",
             "1 --hybrid --start 10B",

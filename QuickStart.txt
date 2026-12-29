@@ -5,6 +5,19 @@ libgmp-10.dll beside it. The DLL accelerates CPU arithmetic. Without it,
 the Rust engine uses portable arithmetic. The GMP folder contains the
 GMP 6.3.0 source, build script, credits and GPL and LGPL license texts.
 
+Native speed test
+
+Choose pi, set Start after to 0, enter 100M and select a CUDA card or
+CPU only. Click Speed test, then Run test. This uses PiForge's Rust
+engine. It checks every block without saving a digit file. The reported
+time includes arithmetic and decimal checks. Setup and GPU calibration
+are separate. No saved batches or y-cruncher installation are needed.
+
+Try 1B before a sustained 10B run. Above 1B, select a folder on a fast SSD
+for temporary scratch. At 10B, allow roughly 160 GB of free disk space.
+A 10B run can take much longer than five minutes. Compare compute time
+with the same precision and power settings on your own machine.
+
 First calculation
 
 1. Choose π, e, ln(2) or ln(10) in the title bar.

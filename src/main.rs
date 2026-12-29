@@ -89,6 +89,7 @@ fn run(options: Options) -> Result<(), String> {
         .transpose()?;
     let job = engine::Job {
         skip: start,
+        speed_only: matches!(target, Target::Speed),
         prefix: prefix.as_deref(),
         dir: workspace.as_ref().filter(|_| !hybrid).map(|w| w.dir.as_path()),
     };
@@ -136,8 +137,9 @@ fn run(options: Options) -> Result<(), String> {
     } else {
         constants::run_job(constant, total, &ui, &job)?
     };
-    ui.note(&format!("Primary calculation through decimal checks: {:.6} s",
-                     start_time.elapsed().as_secs_f64()));
+    let seconds = start_time.elapsed().as_secs_f64();
+    ui.note(&format!("Primary calculation through decimal checks: {seconds:.6} s"));
+    let products = device.as_ref().map_or(0, gpu::Accelerator::completed);
     if let Some(gpu) = device {
         gpu.report(&ui);
         if mode != gpu::Mode::Auto {
@@ -150,6 +152,7 @@ fn run(options: Options) -> Result<(), String> {
         ui.event("second", "begin", 0, digits);
         let independent = engine::Job {
             skip: start,
+            speed_only: false,
             prefix: None,
             dir: job.dir,
         };
@@ -180,6 +183,16 @@ fn run(options: Options) -> Result<(), String> {
         ));
     }
     match target {
+        Target::Speed => {
+            if matches!(mode, gpu::Mode::Gpu | gpu::Mode::Cuda) && products == 0 {
+                return Err("No products reached the required GPU. Try a larger run.".into());
+            }
+            if !text.is_empty() || seconds <= 0.0 {
+                return Err("invalid native benchmark result".into());
+            }
+            let rate = digits as f64 / seconds;
+            println!("PASS  Native π  |  {digits} places  |  {seconds:.6} s  |  {rate:.0} digits/s  |  {products} GPU products");
+        }
         Target::Stdout => {
             let mut out = io::stdout().lock();
             out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;

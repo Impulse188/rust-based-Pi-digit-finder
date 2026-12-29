@@ -32,6 +32,58 @@ namespace PiForge
             using (var f = File.Create(path)) encoder.Save(f);
         }
 
+        static async Task SpeedChecks(Desktop d, string root, string previews)
+        {
+            string path = Path.Combine(root, "speed test π");
+            var card = DeviceChoice.Parse("cuda:0\t16384 MiB\tNVIDIA GeForce RTX 5080 Laptop GPU");
+            var launch = SpeedTest.Launch(Session.HybridLimit, path, card);
+            Check(launch.FileName == Session.Engine && launch.WorkingDirectory == path
+                && launch.Arguments == "10000000000 --speed-test --work-dir . --gpu-device cuda:0"
+                && launch.EnvironmentVariables["PIFORGE_GPU_SIGNATURE"] == card.Record
+                && launch.EnvironmentVariables["PIFORGE_DESKTOP"] == "1"
+                && !launch.UseShellExecute && launch.CreateNoWindow && launch.RedirectStandardOutput
+                && launch.RedirectStandardError, "Native speed test pins GPU and selects isolated scratch");
+            Check(SpeedTest.Launch(Session.RamLimit, path, DeviceChoice.Auto).Arguments == "1000000000 --speed-test"
+                && SpeedTest.Launch(100000, path, DeviceChoice.Cpu).Arguments == "100000 --speed-test --cpu",
+                "Auto and CPU speed tests through 1B use RAM");
+            string cpu = "PASS  Native π  |  100000 places  |  0.250000 s  |  400000 digits/s  |  0 GPU products";
+            string gpu = cpu.Replace(" 0 GPU", " 4 GPU");
+            Check(SpeedTest.Result.Parse(cpu, 100000, DeviceChoice.Cpu).Rate == 400000
+                && SpeedTest.Result.Parse(gpu, 100000, card).Products == 4
+                && SpeedTest.Result.Parse(cpu, 100000, DeviceChoice.Auto).Seconds == .25, "Parse native times and products");
+            int rejected = 0;
+            foreach (var invalid in new[] { gpu, cpu.Replace("100000", "100001"), cpu + "\n" + cpu,
+                    cpu.Replace("PASS", "FAIL"), cpu.Replace("0.250000", "0.000000") }) {
+                try { SpeedTest.Result.Parse(invalid, 100000, DeviceChoice.Cpu); }
+                catch (InvalidDataException) { rejected++; }
+            }
+            try { SpeedTest.Result.Parse(cpu, 100000, card); }
+            catch (InvalidDataException) { rejected++; }
+            Check(rejected == 6, "Reject invalid, mismatched, duplicate and wrong-device results");
+            d.Box("Amount").Text = "99999";
+            Check(!d.B("SpeedTest").IsEnabled, "Speed test excludes tiny counts");
+            d.Box("Amount").Text = "100K";
+            d.Box("Offset").Text = "1";
+            Check(!d.B("SpeedTest").IsEnabled, "Speed test requires a fresh calculation");
+            d.Box("Offset").Text = "0";
+            Check(d.B("SpeedTest").IsEnabled, "Speed test accepts 100K");
+            bool cancelled = false;
+            try { SpeedTest.Execute(100000, path, DeviceChoice.Cpu, line => {}, new CancellationToken(true)); }
+            catch (OperationCanceledException) { cancelled = true; }
+            Check(cancelled && !Directory.Exists(path), "Cancelled benchmark starts no child");
+            var speed = new SpeedTest(d.Window, 100000, path, DeviceChoice.Cpu);
+            speed.Dialog.Show();
+            try {
+                await speed.RunAsync();
+                Check(speed.Last != null && speed.Last.Rate > 0 && speed.Last.Products == 0
+                    && d.Data == null && d.Meter == null && Directory.GetFileSystemEntries(path).Length == 0,
+                    "Real CPU benchmark leaves no session, digits or graph changes. " +
+                    speed.Part<System.Windows.Controls.TextBlock>("Status").Text);
+                SnapshotView(speed.Dialog, Path.Combine(previews, "speed.png"));
+            } finally { speed.Dialog.Close(); }
+            d.Box("Amount").Text = "10M";
+        }
+
         static async Task Exercise(Desktop d, string root, string known, string previews)
         {
             Directory.CreateDirectory(previews);
@@ -39,6 +91,7 @@ namespace PiForge
             d.Window.Height = 808;
             d.Root = Path.Combine(root, "PiForge");
             d.Refresh();
+            await SpeedChecks(d, root, previews);
             Check(d.Number == Constant.Pi && d.C("FastRam").IsChecked == true &&
                 d.T("Space").Text.Contains("RAM"), "New π sessions default to RAM");
             Check(BatchSizing.Fits(10, 15, false, true) == 14 &&
@@ -51,6 +104,7 @@ namespace PiForge
                 launcher.FileName == Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "PiForge CPU.exe") &&
                 launcher.Arguments.Length == 0, "External 10B helper launches only from the program folder");
             d.Box("Amount").Text = "10B";
+            Check(d.B("SpeedTest").IsEnabled, "Speed test accepts 10B");
             Check(d.C("FastRam").Content.ToString().Contains("Hybrid") && d.T("Space").Text.Contains("170 GB")
                 && d.T("GPU").Text.Contains("Hybrid"), "Hybrid estimates include the entire 10B output");
             Check(Desktop.HybridBytes(0, Session.HybridLimit, false) == 170000000003L &&
@@ -67,6 +121,7 @@ namespace PiForge
             } finally { d.ErrorHandler = previousHandler; }
             Snapshot(d, Path.Combine(previews,"hybrid.png"));
             d.Box("Amount").Text = "10000000001";
+            Check(!d.B("SpeedTest").IsEnabled, "Speed test rejects a count above 10B");
             Check(d.C("FastRam").Visibility == Visibility.Collapsed && d.T("GPU").Text.Contains("Checkpoints"),
                 "Above 10B the UI always reports checkpoints");
             d.Box("Amount").Text = "10M";
@@ -180,7 +235,7 @@ namespace PiForge
                 psi.EnvironmentVariables["PIFORGE_GPU_SIGNATURE"] == cards[2].Record, "Pin exact card for every batch");
             d.SetDevices(new List<DeviceChoice> { DeviceChoice.Parse("opencl:0\t16384 MiB\tIntel Arc A770") });
             Check(d.Device == cards[2] && d.Picker.SelectedItem == cards[2], "Keep the missing model selected");
-            Check(!d.B("Run").IsEnabled, "Block a replacement model at the same ID");
+            Check(!d.B("Run").IsEnabled && !d.B("SpeedTest").IsEnabled, "Block a replacement model at the same ID");
             d.Picker.SelectedItem = DeviceChoice.Auto;
             Check(d.B("Run").IsEnabled, "Can switch away from a disconnected GPU");
             cards.Add(DeviceChoice.Parse("cuda:2\t12288 MiB\tNVIDIA GeForce RTX 4070"));
@@ -231,6 +286,7 @@ namespace PiForge
             Check(!d.B("YCruncher").IsEnabled && d.B("YCruncher").ActualWidth > 60 && d.B("CloseApp").ActualWidth >= 40,
                 "Compact title bar fits and blocks competing launches during calculation");
             Check(d.U<System.Windows.Controls.ScrollViewer>("OptionsScroll").ScrollableHeight == 0, "Compact options fit");
+            Check(d.B("SpeedTest").Visibility == Visibility.Collapsed, "Hide speed test during a batch");
             
             d.Window.Width=1136; d.Window.Height=808;
             d.Running = false;

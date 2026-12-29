@@ -89,9 +89,14 @@ impl Permit {
         if !(PARALLEL..=MAX_FORK).contains(&size) || rayon::current_num_threads() < 8 {
             return None;
         }
-        EXTRA.fetch_update(Relaxed, Relaxed, |used| {
-            (used + size <= FORK_BUDGET).then_some(used + size)
-        }).ok()?;
+        let mut used = EXTRA.load(Relaxed);
+        loop {
+            if used + size > FORK_BUDGET { return None; }
+            match EXTRA.compare_exchange_weak(used, used + size, Relaxed, Relaxed) {
+                Ok(_) => break,
+                Err(now) => used = now,
+            }
+        }
         Some(Self(size))
     }
 }

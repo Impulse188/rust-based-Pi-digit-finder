@@ -12,7 +12,7 @@ $opts = @('/nologo','/optimize+','/platform:x64','/codepage:65001','/langversion
 $exe = Join-Path $out 'PiForge Desktop.exe'
 $ico = Join-Path $out 'PiForge.ico'
 [IO.File]::WriteAllBytes($ico, [Convert]::FromBase64String([IO.File]::ReadAllText("$PSScriptRoot\Icon.base64")))
-& $csc @opts /target:winexe "/out:$exe" "/win32icon:$ico" "/resource:$PSScriptRoot\Window.xaml,PiForge.UI" "/resource:$root\reference\pi-1000.txt,PiForge.Reference" "$PSScriptRoot\Desktop.cs" "$PSScriptRoot\BatchSizing.cs" "$PSScriptRoot\DeviceChoice.cs" "$PSScriptRoot\Session.cs" "$PSScriptRoot\Meter.cs"
+& $csc @opts /target:winexe "/out:$exe" "/win32icon:$ico" "/resource:$PSScriptRoot\Window.xaml,PiForge.UI" "/resource:$root\reference\pi-1000.txt,PiForge.Reference" "$PSScriptRoot\Desktop.cs" "$PSScriptRoot\BatchSizing.cs" "$PSScriptRoot\DeviceChoice.cs" "$PSScriptRoot\Session.cs" "$PSScriptRoot\Meter.cs" "$PSScriptRoot\SpeedTest.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Desktop compilation failed.' }
 $yc = Join-Path $out 'PiForge CPU.exe'
 & $csc /nologo /platform:x64 /optimize+ /target:winexe /langversion:5 /codepage:65001 "/win32icon:$ico" "/out:$yc" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll "$PSScriptRoot\YCruncher.cs"

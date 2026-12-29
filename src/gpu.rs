@@ -159,10 +159,15 @@ impl Queue {
         Self { points: AtomicUsize::new(0), depth }
     }
     fn enter(&self, points: usize, force: bool) -> Option<Ticket<'_>> {
-        self.points.fetch_update(Relaxed, Relaxed, |busy| {
+        let mut busy = self.points.load(Relaxed);
+        loop {
             let next = busy.checked_add(points)?;
-            (force || next <= self.depth * points).then_some(next)
-        }).ok()?;
+            if !force && next > self.depth * points { return None; }
+            match self.points.compare_exchange_weak(busy, next, Relaxed, Relaxed) {
+                Ok(_) => break,
+                Err(now) => busy = now,
+            }
+        }
         Some(Ticket(self, points))
     }
 }
@@ -185,11 +190,6 @@ impl Accelerator {
             stats: Arc::new(DeviceStats::default()),
             max_points,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn completed(&self) -> u64 {
-        self.count.load(Relaxed)
     }
 
     pub fn start(
@@ -463,6 +463,10 @@ impl Accelerator {
         drop(state);
         self.report(ui);
         Ok(())
+    }
+
+    pub fn completed(&self) -> u64 {
+        self.count.load(Relaxed)
     }
 
     pub fn require_success(&self) -> Result<(), String> {

@@ -40,6 +40,8 @@ impl Residues {
         Self(v % M, v % N)
     }
 
+    pub(crate) fn first(self) -> u64 { self.0 }
+
     pub fn big(x: &Natural) -> Self {
         Self::words(x.as_limbs_asc())
     }
@@ -355,9 +357,9 @@ fn decimal_block(bytes: &[u8]) -> Result<R, String> {
     crate::digit_scan::decimal(bytes)
 }
 
-pub(crate) fn decimal(bytes: &[u8], expected: R) -> Result<(), String> {
-    let value = if bytes.len() <= DECIMAL_BLOCK {
-        decimal_block(bytes)?
+pub(crate) fn decimal_value(bytes: &[u8]) -> Result<R, String> {
+    if bytes.len() <= DECIMAL_BLOCK {
+        decimal_block(bytes)
     } else {
         // Most significant digit first. A short final block changes the
         // positional weight of every block before it.
@@ -368,9 +370,12 @@ pub(crate) fn decimal(bytes: &[u8], expected: R) -> Result<(), String> {
                 let right = bytes.len() - i * DECIMAL_BLOCK - block.len();
                 decimal_block(block).map(|v| v * R::new(10).pow(right as u64))
             })
-            .try_reduce(|| R::new(0), |a, b| Ok(a + b))?
-    };
-    if value != expected {
+            .try_reduce(|| R::new(0), |a, b| Ok(a + b))
+    }
+}
+
+pub(crate) fn decimal(bytes: &[u8], expected: R) -> Result<(), String> {
+    if decimal_value(bytes)? != expected {
         return Err("decimal conversion failed the modular check".into());
     }
     Ok(())

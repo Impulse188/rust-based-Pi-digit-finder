@@ -100,6 +100,8 @@ jobs:
           if ($digest -ne "b50ea720602439dcb8a56265b75fadfa4d0a0fbd46d9705693dde14b8a053fb0") { throw "MPFR mismatch" }
           .\target\release\piforge.exe 1m --check pi-1000000.txt
           if ($LASTEXITCODE -ne 0) { throw "File check failed" }
+          .\target\release\piforge.exe 10m --speed-test --cpu --threads 24
+          if ($LASTEXITCODE -ne 0) { throw "Native benchmark failed" }
           New-Item -ItemType Directory -Path dist
           Copy-Item -Path "target/release/PiForge Desktop.exe","target/release/piforge.exe","QuickStart.txt","Benchmark 100M.cmd","target/release/PiForge CPU.exe","y-cruncher.cmd" -Destination dist
           Copy-Item -Recurse native-out/* dist/
@@ -122,7 +124,7 @@ jobs:
           persist-credentials: false
       - name: Install a software OpenCL device for kernel tests
         run: |
-          sudo apt-get update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get install -y --no-install-recommends pocl-opencl-icd ocl-icd-libopencl1 libgmp10
       - name: Exercise the same kernels via PoCL and compare 100,000 places
         env:

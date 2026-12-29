@@ -146,6 +146,7 @@ impl Divider {
 
     // Dividend < 2^(2b). Truncating to the high b+64 bits keeps 64
     // guard bits. A candidate is accepted only if x = q*d+r and 0 <= r < d.
+    #[cfg(test)]
     fn split(&self, x: Natural, gpu: Device<'_>) -> Result<(Natural, Natural), String> {
         self.split_inner(x, gpu, &self.divisor, 0)
     }
@@ -154,25 +155,36 @@ impl Divider {
     fn split_inner(
         &self, x: Natural, gpu: Device<'_>, odd: &Natural, shift: u64,
     ) -> Result<(Natural, Natural), String> {
-        if x < self.divisor {
-            return Ok((Natural::from(0u8), x));
+        let q = self.estimate(&x, gpu)?;
+        Self::finish(x, q, &self.divisor, gpu, odd, shift)
+    }
+
+    fn estimate(&self, x: &Natural, gpu: Device<'_>) -> Result<Natural, String> {
+        if x < &self.divisor {
+            return Ok(Natural::from(0u8));
         }
-        if bits(&x) > self.b * 2 {
+        if bits(x) > self.b * 2 {
             return Err("fixed-point dividend out of range".into());
         }
-        let top = &x >> (self.b - 64);
-        let mut q = gpu::multiply(gpu, &top, &self.inv) >> (self.b + 128);
+        let top = x >> (self.b - 64);
+        let full = gpu::multiply(gpu, &top, &self.inv);
         drop(top);
+        // Borrow the product so only the retained high words are allocated.
+        Ok(&full >> (self.b + 128))
+    }
+
+    fn finish(x: Natural, mut q: Natural, d: &Natural, gpu: Device<'_>,
+              odd: &Natural, shift: u64) -> Result<(Natural, Natural), String> {
         let product = gpu::multiply(gpu, &q, odd) << shift;
         if product > x {
             return Err("quotient estimate too high".into());
         }
         let mut r = x - product;
-        if r >= self.divisor {
-            r -= &self.divisor;
+        if &r >= d {
+            r -= d;
             q += one();
         }
-        if r >= self.divisor {
+        if &r >= d {
             return Err("quotient correction failed".into());
         }
         Ok((q, r))
@@ -186,7 +198,11 @@ pub fn can_divide(x: &Natural, d: &Natural) -> bool {
 
 pub fn divide(x: Natural, d: Natural, gpu: Device<'_>) -> Result<(Natural, Natural, Natural), String> {
     let div = Divider::new(d, gpu)?;
-    let (q, r) = div.split(x, gpu)?;
+    let q = div.estimate(&x, gpu)?;
+    // For a single quotient the reciprocal is dead before verification.
+    // At 10B places this frees roughly four GiB before the product below.
+    drop(div.inv);
+    let (q, r) = Divider::finish(x, q, &div.divisor, gpu, &div.divisor, 0)?;
     Ok((q, r, div.divisor))
 }
 
@@ -448,7 +464,10 @@ mod tests {
             let sq = &d * &d;
             for x in [&sq - one(), sq, (one() << (2 * b)) - one(), &d - one()] {
                 let expected = (&x).div_mod(&d);
-                assert_eq!(div.split(x, None).unwrap(), expected);
+                assert_eq!(div.split(x.clone(), None).unwrap(), expected);
+                let (q, r, divisor) = divide(x, d.clone(), None).unwrap();
+                assert_eq!((q, r), expected);
+                assert_eq!(divisor, d);
             }
         }
     }

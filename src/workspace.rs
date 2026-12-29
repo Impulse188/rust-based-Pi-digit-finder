@@ -26,7 +26,11 @@ const MIB: u64 = 1024 * 1024;
 const MAX_HYBRID: u64 = 10_000_000_000;
 
 fn default_ram_mib(available: Option<u64>) -> u64 {
-    (available.unwrap_or(0) / (2 * MIB)).min(24 * 1024)
+    // Keep half of a small machine available for GMP, drivers and file cache.
+    // Once 36 GiB are free, reserve at least 18 GiB for the same consumers
+    // and keep more of the upper splitting levels in fast heap memory.
+    let free = available.unwrap_or(0) / MIB;
+    (free / 2).max(free.saturating_sub(18 * 1024)).min(36 * 1024)
 }
 
 fn ram_budget_mib() -> Result<u64, String> {
@@ -188,7 +192,9 @@ mod tests {
         assert_eq!(default_ram_mib(None), 0);
         assert_eq!(default_ram_mib(Some(MIB)), 0);
         assert_eq!(default_ram_mib(Some(14 * MIB)), 7);
-        assert_eq!(default_ram_mib(Some(64 * 1024 * MIB)), 24 * 1024);
+        assert_eq!(default_ram_mib(Some(32 * 1024 * MIB)), 16 * 1024);
+        assert_eq!(default_ram_mib(Some(48 * 1024 * MIB)), 30 * 1024);
+        assert_eq!(default_ram_mib(Some(64 * 1024 * MIB)), 36 * 1024);
         assert_eq!(scratch_estimate(MAX_HYBRID, false), 160_000_000_000);
         assert_eq!(scratch_estimate(MAX_HYBRID, true), 240_000_000_000);
         let dir = tempfile::tempdir().unwrap();

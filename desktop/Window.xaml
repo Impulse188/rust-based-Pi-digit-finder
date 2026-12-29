@@ -118,6 +118,56 @@
                 </ControlTemplate>
             </Setter.Value></Setter>
         </Style>
+        <ControlTemplate x:Key="SpeedView" TargetType="{x:Type ContentControl}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="25,21">
+                    <TextBlock Name="Target" FontSize="23" FontWeight="SemiBold"/>
+                    <TextBlock Name="Device" TextWrapping="Wrap" Margin="0,4,0,0" Foreground="{StaticResource Accent}"/>
+                    <TextBlock Name="Storage" Style="{StaticResource hint}" Margin="0,5,0,0" TextTrimming="CharacterEllipsis"/>
+                    <Border Style="{StaticResource card}" Margin="0,17,0,14" Padding="16">
+                        <StackPanel>
+                            <DockPanel>
+                                <TextBlock Name="Progress" DockPanel.Dock="Right" Foreground="{StaticResource Accent}" Margin="6,0,0,0"/>
+                                <TextBlock Name="Status" Text="Ready for one checked run" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                            </DockPanel>
+                            <Border Name="Track" Background="#293547" CornerRadius="4" Height="7" Margin="0,13,0,17">
+                                <Border Name="Bar" Background="{StaticResource Accent}" HorizontalAlignment="Left" CornerRadius="4" Width="0"/>
+                            </Border>
+                            <UniformGrid Rows="1">
+                                <StackPanel>
+                                    <TextBlock Name="TimeLabel" Text="Elapsed" Style="{StaticResource hint}"/>
+                                    <TextBlock Name="Time" Text="—" Style="{StaticResource metric}" FontSize="17"/>
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock Text="Digits per second" Style="{StaticResource hint}"/>
+                                    <TextBlock Name="Rate" Text="—" Style="{StaticResource metric}" FontSize="17" Foreground="{StaticResource Accent}"/>
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock Text="GPU products" Style="{StaticResource hint}"/>
+                                    <TextBlock Name="Products" Text="—" Style="{StaticResource metric}" FontSize="17"/>
+                                </StackPanel>
+                            </UniformGrid>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Text="Times one native π calculation and its checks. No digit file, checkpoint or batch history entry is created."
+                               Style="{StaticResource hint}" TextWrapping="Wrap"/>
+                    <StackPanel Name="Compare" Margin="0,13,0,0">
+                        <DockPanel>
+                            <TextBox Name="Baseline" DockPanel.Dock="Right" Width="127" Height="32" FontSize="14"
+                                     AutomationProperties.Name="y-cruncher computation time for 10 billion digits in seconds"/>
+                            <TextBlock Text="y-cruncher time for 10B in seconds (optional)" TextWrapping="Wrap"/>
+                        </DockPanel>
+                        <TextBlock Name="Difference" Style="{StaticResource hint}" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <DockPanel LastChildFill="False" Margin="0,19,0,0" Height="40">
+                        <Button Name="Start" Content="Run test" DockPanel.Dock="Right" MinWidth="108" Margin="8,0,0,0"
+                                Background="{StaticResource Accent}" Foreground="#082720"/>
+                        <Button Name="Dismiss" Content="Close" DockPanel.Dock="Right" MinWidth="90"/>
+                        <Button Name="Copy" Content="Copy result" Visibility="Collapsed" Style="{StaticResource bare}"/>
+                    </DockPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </ControlTemplate>
     </Window.Resources>
     <Border Name="Frame" BorderBrush="#303B4B" BorderThickness="1">
     <Grid Name="Surface">
@@ -165,10 +215,14 @@
             <Grid.ColumnDefinitions><ColumnDefinition Width="310"/><ColumnDefinition Width="18"/><ColumnDefinition/></Grid.ColumnDefinitions>
             <Border Name="ControlsCard" Style="{StaticResource card}" Padding="21,20">
                 <DockPanel>
-                    <Button Name="Run" DockPanel.Dock="Bottom" Height="46" Margin="0,18,0,0" FontSize="15" Background="{StaticResource Accent}" Foreground="#082720">
-                        <StackPanel Orientation="Horizontal"><TextBlock Name="RunIcon" FontFamily="Segoe MDL2 Assets" Text="&#xE768;" Margin="0,1,10,0"/>
-                            <TextBlock Name="RunLabel" Text="Start calculation"/></StackPanel>
-                    </Button>
+                    <DockPanel Name="Actions" DockPanel.Dock="Bottom" Height="46" Margin="0,18,0,0">
+                        <Button Name="SpeedTest" DockPanel.Dock="Right" Width="94" Padding="6,5" Margin="8,0,0,0"
+                                Content="Speed test" ToolTipService.ShowOnDisabled="True" Foreground="{StaticResource Accent}"/>
+                        <Button Name="Run" Padding="6,5" FontSize="14" Background="{StaticResource Accent}" Foreground="#082720">
+                            <StackPanel Orientation="Horizontal"><TextBlock Name="RunIcon" FontFamily="Segoe MDL2 Assets" Text="&#xE768;" Margin="0,1,8,0"/>
+                                <TextBlock Name="RunLabel" Text="Start calculation"/></StackPanel>
+                        </Button>
+                    </DockPanel>
                     <ScrollViewer Name="OptionsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel>
                         <StackPanel Name="Heading" Orientation="Horizontal" Margin="0,0,0,20">

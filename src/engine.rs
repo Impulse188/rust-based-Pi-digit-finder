@@ -560,6 +560,7 @@ impl Tiles<'_> {
 
 #[derive(Default)]
 pub struct Job<'a> {
+    pub speed_only: bool,
     pub skip: u64,
     pub prefix: Option<&'a Path>,
     pub dir: Option<&'a Path>,
@@ -796,6 +797,10 @@ fn pass(
     };
     ui.stage("Convert and certify digits", places, |done| {
         if let Some(layout) = binary {
+            if job.speed_only {
+                let pass = layout.measure(y, digest, device, done, places as usize, guard as usize, PREFIX)?;
+                return Ok(pass.then(String::new));
+            }
             let mut raw = layout.digits(y, digest, device, done, places as usize)?;
             let end = 2 + places as usize;
             let tail = &raw.as_bytes()[end..end + guard as usize];
@@ -803,6 +808,11 @@ fn pass(
                 return Ok(None);
             }
             raw.truncate(end);
+            if matches!(places, 100_000_000 | 10_000_000_000) {
+                let fingerprint = audit::Residues::new(3) * audit::Residues::new(10).pow(places)
+                    + audit::decimal_value(&raw.as_bytes()[2..])?;
+                wide::check_fingerprint(places, fingerprint)?;
+            }
             let n = PREFIX.trim_end().len().min(raw.len());
             if raw[..n] != PREFIX[..n] {
                 return Err("MPFR reference mismatch".into());
