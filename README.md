@@ -1,10 +1,10 @@
-# PiForge Desktop 4.1
+# PiForge Desktop 4.2
 
 Calculate π, Euler’s number e, or the natural logarithm of 2 or 10. The Rust engine uses parallel CPU workers for every constant and can offload large π multiplications to a dedicated GPU. Digits are truncated. Three decimal places of π give `3.141`.
 
 ## Run on Windows
 
-1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-4.1-Windows-x64** under **Artifacts**.
+1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-4.2-Windows-x64** under **Artifacts**.
 2. Extract the entire ZIP and open **PiForge Desktop.exe**. Keep **piforge.exe** and **libgmp-10.dll** beside it.
 3. Select the constant in the title bar. Enter **Digits per batch**, such as `10M`. Leave **Start after** at zero, or enter a count of decimal places to skip.
 4. For π, choose **Auto**, a detected GPU or **CPU only**. **Use file** checks a decimal prefix during the first batch. **Extra verification** repeats the calculation with Ramanujan’s formula.
@@ -21,7 +21,25 @@ For a new π session, the default **Fast RAM mode** uses RAM through 1B places. 
 
 The optional **GMP 6.3.0** DLL accelerates CPU arithmetic. If it is absent, PiForge falls back to portable Rust arithmetic. The Windows ZIP includes the original GMP source archive, build script, credits and GPL and LGPL license texts in the `GMP` folder.
 
-### Trying for 10 billion places in five minutes
+### Native CPU and GPU speed test
+
+In a **New session**, select π, leave **Start after** at zero and enter **100M**. Choose your CPU or a dedicated GPU, click **Speed test** and then **Run test**. Repeat with the other device. A pinned GPU must finish at least one checked product. Auto can use the CPU alone. See the product count when the run finishes.
+
+The speed test uses the native Rust engine. It converts and checks all decimal places, releasing each block after the check. It writes no digit file or batch history. Engine time starts after setup and GPU calibration and includes conversion and arithmetic checks. The usual **Start calculation** button saves and reads back the result.
+
+Try **1B** before **10B**. For runs above 1B, choose an SSD with room for temporary scratch under **Save location**. Plan for roughly 160 GB free for a 10B speed test. The available memory, SSD and cooling all matter. In the 10B dialog, enter your own y-cruncher **Total Computation Time** in seconds for a comparison. A five-minute result requires over 33.33 million checked decimal places per second sustained through 10B. A 100M burst cannot establish that rate.
+
+The equivalent commands from the extracted Windows folder are
+
+```powershell
+.\piforge.exe 100m --speed-test --cpu
+.\piforge.exe 100m --speed-test --cuda
+.\piforge.exe 10b --speed-test --gpu-device cuda:0 --work-dir D:\PiScratch
+```
+
+Replace the device ID with the one reported by `--list-gpus`. Use `--threads N` for a manual worker count. Automatic scheduling keeps the operating system free to balance performance and efficiency cores.
+
+### Optional y-cruncher comparison
 
 Click **y-cruncher** at the top of the app or open **PiForge CPU.exe**. This optional Windows tool runs Alexander J. Yee’s [official y-cruncher Windows release](https://github.com/Mysticial/y-cruncher/releases/tag/v0.8.7.9547b) as a separate CPU process. It uses the engine’s automatic CPU selection and parallelism. The main PiForge window runs the Rust engine with its own checks, sessions and optional GPU acceleration.
 
@@ -118,16 +136,14 @@ For repeatable laptop results, connect AC power, use the same power mode and clo
 
 ### Measured CPU results
 
-The [4.0 and 4.1 comparison](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/runs/52518047813) used the same four-worker Linux runner (AMD EPYC 9V74), stable Rust, release profiles and RAM mode. Both used CPU arithmetic and the built-in checks. Each 10M run followed a 100k warm-up. Wall time includes conversion, writing and file readback. Peak memory is the maximum resident set size from GNU time.
+The [4.1 and 4.2 comparison](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/runs/52549537561) used four virtual CPUs on the same Intel Xeon 6975P-C Linux runner. Both releases used the same Rust toolchain, GMP, four CPU workers and RAM mode. Each 10M run followed a 100K warm-up. Elapsed time includes decimal conversion, arithmetic checks, writing and file readback. GNU time reported peak resident memory.
 
-| Version | Places of π | Elapsed | Peak resident memory |
-|---|---:|---:|---:|
-| 4.0 | 10M | 3.34 s | 146.6 MiB |
-| 4.1 | 10M | 3.10 s | 136.6 MiB |
-| 4.0 | 100M | 50.45 s | 1,509.1 MiB |
-| 4.1 | 100M | 48.64 s | 1,287.9 MiB |
+| Places of π | 4.1 elapsed | 4.2 elapsed | 4.1 peak | 4.2 peak |
+|---|---:|---:|---:|---:|
+| 10M | 2.62 s | 2.29 s | 143.4 MiB | 130.0 MiB |
+| 100M | 40.13 s | 33.46 s | 1,222.0 MiB | 1,009.4 MiB |
 
-At 100M, elapsed time fell 3.6% and peak memory fell 14.7% in this single comparison. Each pair of results matched byte for byte and passed the independent digest check. These measurements describe this runner. A 10B laptop run and the separate y-cruncher engine have different performance characteristics.
+At 100M, elapsed time fell 16.6% and peak memory fell 17.4% in this comparison. Both files matched byte for byte. A separate 100M native speed test kept all decimal checks and passed with 24 workers on the same four virtual CPUs. The 10M forced-spill test used 69 SSD mappings and no heap fallbacks. These checks establish correctness on the tested inputs. A physical CUDA card and a full 10B calculation still need to be timed on the intended hardware.
 
 The 100M file contains 100,000,003 bytes. Its SHA-256 matched a separate computation using MPFR 4.2.2, with lower and upper bounds giving identical truncated digits. The [manual benchmark](.github/workflows/benchmark.yml) checks this digest. To regenerate it, run the following from `reference/` on Linux with libmpfr.so.6.
 
@@ -135,7 +151,11 @@ The 100M file contains 100,000,003 bytes. Its SHA-256 matched a separate computa
 python3 -c 'from generate import exact, sha256; print(sha256(b"3."+exact(100000000)[1:]+bytes([10])).hexdigest())'
 ```
 
-### What changed in 4.1
+### What changed in 4.2
+
+Large full π runs use a binary square root, a binary quotient and a direct conversion to decimal. A single value with 10B decimal places of precision takes about 4.15 GB in packed binary words, before working space. The engine cancels common factors at additional levels of the series tree, fuses pairs of terms and reuses multiplication scratch. Large products can be split between CPU workers and the selected device. CUDA squares upload their input once. Large GPU products overlap with CPU checks. Decimal verification detects AVX2 at runtime and keeps a scalar fallback.
+
+### Changes in 4.1
 
 RAM and hybrid calculations use tighter bounds on the number of terms. They skip an unused final product while retaining its modular checks. Large balanced CPU multiplications can use another level of parallelism with at least eight workers. The engine reduces temporary storage in Newton iteration, releases large operands earlier, avoids writing surplus decimal padding and inserts the decimal point without shifting the entire wide result. Smaller products can still use a GPU when the full operation exceeds device limits.
 
@@ -182,7 +202,7 @@ For a one-off calculation, add `--hybrid` to enable RAM with temporary SSD spill
 .\piforge.exe 10B --hybrid --work-dir D:\PiScratch --plan
 ```
 
-The temporary `.piforge-hybrid` directory has no resumable series state. By default the soft budget for tracked Rust heap allocations is half the available memory capped at 24 GiB. Eligible allocations of at least 8 MiB can spill to disk when the budget is exceeded. Set `PIFORGE_RAM_MIB` to override the budget. Native scratch, small allocations, failed mappings and the OS file cache can increase memory usage. At 10B positions from zero plan for about 170 GB of available SSD space including output, or 250 GB with a second formula. These are estimates.
+The temporary `.piforge-hybrid` directory has no resumable series state. The default soft budget for tracked Rust heap allocations uses half of available memory up to 36 GiB available. Above that, it reserves 18 GiB for other consumers and caps the heap budget at 36 GiB. Eligible allocations of at least 8 MiB can spill to disk when the budget is exceeded. Set `PIFORGE_RAM_MIB` to override the budget. Native scratch, small allocations, failed mappings and the OS file cache can increase memory usage. At 10B positions from zero plan for about 170 GB of available SSD space including output, or 250 GB with a second formula. These are estimates.
 
 For checkpoints, omit `--hybrid` and specify `--work-dir`. The workspace holds a locked `.piforge-v2` subdirectory. Completed tiles are saved separately until the entire prefix passes arithmetic checks. The program validates formula, range, version, sizes and SHA-256 before using a saved state. Interrupted calculations restart from the completed tiles for the same request. Interrupted final division and conversion restart from the saved sum. Reuse the same directory and command. For a much smaller target use another directory. Keep all checkpoint files until you have verified your output.
 

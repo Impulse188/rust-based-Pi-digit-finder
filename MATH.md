@@ -1,6 +1,6 @@
 # How PiForge checks the final decimal place
 
-PiForge 4.1 computes through decimal position d, including skipped places, with g extra guard digits. At working precision w = d + g it checks whether discarding those digits gives an unambiguous truncation and retries if necessary. The bounds below assume correct integer operations. Independent checks help detect arithmetic, conversion and storage faults.
+PiForge 4.2 computes through decimal position d, including skipped places, with g extra guard digits. At working precision w = d + g it checks whether discarding those digits gives an unambiguous truncation and retries if necessary. The bounds below assume correct integer operations. Independent checks help detect arithmetic, conversion and storage faults.
 
 ## Two formulas for π
 
@@ -47,7 +47,7 @@ H(m) = O(m) R(m)²
 
 divides the original P and Q of any block of at least m positive indices. For a linear factor a k + b, each prime power coprime to a divides the factor once per full period of that length. Counting all such periods in m consecutive indices gives the corresponding prime powers in m!. The factor 2k − 1 supplies O(m). The two factors of slope 6 or 4 each supply R(m). The consecutive cubes in Q supply at least (m!)³.
 
-Each level uses the minimum child length m, including uneven splits. For 4 ≤ m ≤ 4096, let F be the common factor already removed from each child. The new cut is C = H(m)/F. This is integral by induction. The parent loses F² C = F H(m), which divides H(m)² and hence H(2m) since (2m)! is divisible by (m!)². Above the cutoff, the engine stops doing these divisions and still tracks the product of all removed factors modulo both audit primes.
+Each level uses the minimum child length m, including uneven splits. Select 4 ≤ m ≤ 4096. In addition, if there are at least eight nodes on the level, select m with floor(log₂ m) in {14, 17, 20}. This limits the number of expensive exact divisions. At a selected level let F be the common factor already removed from each child. The new cut is C = H(m)/F. This is integral by induction. The parent loses F² C = F H(m), which divides H(m)² and hence H(2m) since (2m)! is divisible by (m!)². A skipped level squares F. The next child length is at least 2m, so divisibility still holds. The engine constructs the shared divisor once per selected level using the exponents of each odd prime p in m!, given by the sum of floor(m/pʲ) for j ≥ 1. The audit tracks all removed factors modulo both primes.
 
 The engine also stores Q with its powers of two factored out. On [l,h) with l ≥ 1, the missing exponent is
 
@@ -62,19 +62,19 @@ The final ratio needs only T and Q. Along the rightmost branch, merges of at lea
 
 ### Parallel work
 
-Rayon distributes independent subtrees and products across CPU workers. For large merges, PiForge can run products in sequence and release operands after their last use to limit peak scratch space. With multiple workers and 100,000 ≤ w ≤ 150,000,000, RAM and hybrid runs overlap the independent square root with the series. Above one billion places of working precision, PiForge shortens the ratio before allocating root scratch.
+Rayon distributes independent subtrees and products across CPU workers. For large merges, PiForge can run products in sequence and release operands after their last use to limit peak scratch space. With multiple workers and 100,000 ≤ w ≤ 150,000,000, RAM and hybrid runs overlap the independent square root with the series. Above 150M and through 1B, this overlap requires at least eight workers and at least 48w bytes of available memory. Beyond 1B the engine shortens the ratio before allocating root scratch. Large splitting jobs with at least eight workers set a subtree limit from available bytes divided by 1024, bounded between 2²³ and 2²⁶ terms. Smaller branches are eligible for work stealing.
 
-The optional x64 GMP backend limits a native product to 2²⁴ combined 64-bit limbs on Windows and 2²⁷ on Linux. The same limits apply to the dividend for native division. Rust can split products through 2²⁷ combined limbs into smaller calls. For x = x₀ + B x₁ and y = y₀ + B y₁ with B a power of 2⁶⁴, the middle coefficient is
+The optional x64 GMP backend limits a native product to 2²⁴ combined 64-bit limbs on Windows and 2²⁷ on Linux. The same limits apply to the dividend for native division. Rust splits larger products recursively, retaining the final output allocation and restricting each native call to the platform limit. For x = x₀ + B x₁ and y = y₀ + B y₁ with B a power of 2⁶⁴, the middle coefficient is
 
 ```text
 x₀ y₁ + x₁ y₀ = x₀ y₀ + x₁ y₁ − (x₀ − x₁)(y₀ − y₁).
 ```
 
-When y₁ = 0, two products suffice. With at least eight workers, eligible products of at least 2²⁰ combined limbs can run one split in parallel, subject to a shared limit of 2²⁷ input limbs. Malachite handles operations outside the backend's limits and supplies the portable path when GMP is unavailable or `PIFORGE_PORTABLE` is set. Both paths use the same arithmetic checks.
+When y₁ = 0, two products suffice. For balanced splits the middle coefficient reuses the difference product. The two outer products write directly to disjoint sections of the final array. In a serial split, the as-yet unused low output stores both differences. With at least eight workers, eligible calls with 2²⁰ to 2²⁷ combined limbs can fork, subject to a shared charge of 2²⁹ limbs. This limits extra concurrent work. It does not cap all allocations. A declined fork continues locally without waiting for another worker. Division by a sufficiently small divisor uses a sequence of native divisions, carrying each exact remainder to the next block. Malachite handles operations outside the backend's limits and supplies the portable path when GMP is unavailable or `PIFORGE_PORTABLE` is set. Both paths use the same arithmetic checks.
 
 ### Hybrid storage estimates
 
-On 64-bit Windows and Linux, `--hybrid` supports π through d = 10,000,000,000. It uses temporary file mappings without saving series checkpoints. The soft heap budget defaults to half the available memory rounded down to MiB, capped at 24 GiB, or zero if unavailable. `PIFORGE_RAM_MIB` accepts 0 through 1,048,576. Rust heap blocks of at least 64 KiB count against the budget. Eligible blocks from 8 MiB upward can spill to disk when they exceed it. `PIFORGE_MAP_MIB` sets this threshold from 1 through 1,024 MiB.
+On 64-bit Windows and Linux, `--hybrid` supports π through d = 10,000,000,000. It uses temporary file mappings without saving series checkpoints. For A MiB available, the soft heap budget defaults to min(36 × 1024, max(floor(A/2), A − 18 × 1024)) MiB. Unknown availability gives zero. On Windows, availability is the smaller of free physical and free commit memory. `PIFORGE_RAM_MIB` accepts 0 through 1,048,576. Rust heap blocks of at least 64 KiB count against the budget. Eligible blocks from 8 MiB upward can spill to disk when they exceed it. `PIFORGE_MAP_MIB` sets this threshold from 1 through 1,024 MiB.
 
 The allocator can fall back to the heap if mapping fails. Native scratch, smaller allocations and OS caching also affect physical memory use. Peak mapped bytes measure simultaneous reservations. Actual SSD writes depend on paging. For `--hybrid --plan`, allow roughly 16d bytes of scratch, or 24d with `--verify` or `--check`, plus output space. At 10 billion places these estimates are 160 GB and 240 GB. Actual peaks vary.
 
@@ -104,7 +104,7 @@ At n₁ these bounds are at most 0.023 and 0.11. For n₀, use the same tail arg
 
 ## Certifying the requested truncation
 
-Write K = a √D / b as in the table. The engine computes
+Write K = a √D / b as in the table. For a decimal scale, used for small results, text prefixes and decimal offsets, the engine computes
 
 ```text
 s = floor(sqrt(D × 10^(2w)))
@@ -116,6 +116,32 @@ For the final division only, the program may discard the same number of low bina
 Replacing the scaled square root by its floor adds an error of less than a/(b S_n). That is below 0.043 for Chudnovsky and 0.25 for Ramanujan. The combined error before the last floor is below 0.15 + 0.25 + 8 / 2^64 < 1. Consequently floor(π × 10^w) belongs to {y−1, y, y+1}.
 
 Dropping g digits yields the same prefix for all three integers unless the guard digits are all zeros or all nines. PiForge starts with 16 guards and retries either ambiguous case with 32, 64, 128 and finally 256. Persistent ambiguity stops the calculation without publishing a result.
+
+### Direct binary calculation of a full prefix
+
+For a full π calculation with 100,000 ≤ w ≤ 10,000,000,256 and no input prefix, the engine keeps the root and quotient in packed 64-bit binary words. Let L be the next power of two at or above ceil(w/384), W = L ceil(w/L), and p the next multiple of 64 at or above ceil(3.322W) + 64. Thus 2^p ≥ 2^64 × 10^W. Extra digits on the right simplify balanced splitting. Only the guards at the requested precision determine acceptance.
+
+```text
+s = floor(sqrt(D × 2^(2p)))
+y = floor(a s Q′ / (b T′))
+```
+
+The ratio retains at least the previous word count. The binary inverse root uses n = p + 64 and proposes floor(V D / 2^64) using the recurrence below. Its error before flooring is below 2D/2^64. Write m = p/64. The near root squared must have top word D−1 at index 2m and all ones from m+1 through 2m−1, because both D are nonsquares and 0 < D 2^(2p) − s² < 2^(p+64). The engine checks those words, then obtains the remainder by negating the lower m+1 words in place. It allows one correction and requires 0 ≤ r ≤ 2s. It checks the root and division identities against both audit primes. A single-use division releases its reciprocal before constructing the trial product.
+
+Remove the integer 3 from y/2^p. At each split of an n = 2k digit fraction Y/2^p write
+
+```text
+Y × 5^k = H × 2^(p−k) + R,    0 ≤ R < 2^(p−k).
+c = bits(5^k) + k + 32
+r = p − k − c
+R = Z × 2^r + lost,    0 ≤ lost < 2^r.
+```
+
+The child on the left represents H. Center it by adjusting 128 units as in the scaled tree below, using the leading bit of Z to choose the sign. The right child Z/2^c continues the same split. The product can omit bits of Y at positions p−k and higher when computing R. For each audit modulus compute H from the original residue of Y, k, Z and all discarded low bits. Division by 2^(p−k) is multiplication by the corresponding power of the inverse of two. Compare the actual digits of the entire left block against these residues. The last leaf is checked by a direct small integer product and shift.
+
+Only the rightmost path truncates an uncentered fraction. Each truncation loses less than 10^k/2^c ≤ 2⁻³² units at the padded decimal position W. There are at most 25 levels through 10B plus guards. The floor operations for the binary root and quotient contribute less than 1.25 × 2⁻⁶⁴ at position w. Including the series tail and ratio trimming, the total error before the final decimal floor is below 0.151. The same guard rule applies.
+
+**Native speed test.** Workers convert the same digits into temporary blocks of at most 524,288 bytes and combine block residues in positional order. For a cross-check, the engine also sums contributions modulo 2⁶¹−1 through the exact requested position, including the integer part and excluding guards and padding. Selected sizes have a reference residue, from directed MPFR computations at 100K, 1M and 10M or independent π reference runs at 100M and 10B. These checks supplement the two per-run modular audits. The speed test retains the guards and checks the reference prefix but does not return a partial digit file.
 
 ## Decimal prefix and exact continuation for π
 
@@ -195,11 +221,13 @@ The forward transforms leave data in bit-reversed order. The matching inverse re
 
 Both paths group four reconstructed coefficients into one raw limb X_i. Write X_i = L_i + 2⁶⁴ H_i with 0 ≤ L_i < 2⁶⁴. The device adds H_(i−1) to L_i, treating H_(−1) as zero. It stores the low word and a byte indicating overflow or a failed coefficient or padding check. Each overflow contributes one unit to the next limb. The CPU propagates these units through any run of all-one words, rejects invalid flags or carries beyond the product, and checks the product against both audit primes. For W output words, the transfer requires W + ceil(W/8) 64-bit words. The next transform can run while the CPU checks the previous result.
 
+For CUDA squares, both factors share the same host input and a device-to-device copy supplies the second operand. When there are at least two workers and 131,072 combined input words, the CPU can compute input residues in parallel with the device operation. Only the transfer branch holds the driver lock. Oversized products can feed eligible subproducts to the device. Each accepted product still requires a modular check.
+
 The device workspace requires 32N bytes, at most 2 GiB. CUDA uses at most half the free memory reported at startup. OpenCL caps the workspace at half the reported global memory and respects the largest single allocation. Calibration compares complete sample products with the CPU and sets a size threshold and queue budget. The budget counts transform points, allowing the equivalent of one to four transforms of the incoming size depending on measured speed. If the queue fills, workers can compute products on the CPU. With explicit GPU selection, the final Chudnovsky numerator product bypasses the queue and size thresholds when it fits the device.
 
 ## Fixed-point root and division
 
-With GMP active, both π formulas use a fixed-point root for 100,000 ≤ w ≤ 10,000,000,256. Chudnovsky can also use it with an active GPU from w = 100,000. Individual products can run on the CPU when a larger operation exceeds device capacity. Both iterations below use a direct base case at n ≤ 131,072 bits and otherwise recurse at m = ceil(n/2) + 16.
+Full prefixes use the binary root above for 100,000 ≤ w ≤ 10,000,000,256. With GMP active, other π jobs in this range use a decimal fixed-point root. Chudnovsky can also use it with an active GPU from w = 100,000. Individual products can run on the CPU when a larger operation exceeds device capacity. Both iterations below use a direct base case at n ≤ 131,072 bits and otherwise recurse at m = ceil(n/2) + 16.
 
 ### Root
 
@@ -228,13 +256,13 @@ The correction can be negative. Both floors then round its magnitude upward. Kee
 
 The base case loses less than one unit. Taking the leading m bits of D raises the exact lower-precision reciprocal by less than four units, so by induction v differs from 2^(n+m)/D by at most four. Before truncating, Newton's update undershoots the target by at most 16 × 2^(n−2m). Including both floors, the error is below 16 × 2⁻³² + 2⁻⁷ + 1 < 2.
 
-PiForge proposes q = floor(floor(x / 2^(b−64)) I / 2^(b+128)). The discarded dividend bits and reciprocal error together cost less than 2⁻⁶² before the last floor. Compute r = x − q d and, if r ≥ d, increment q once and subtract d from r. Acceptance requires 0 ≤ r < d. The final π division uses this method for eligible Chudnovsky GPU runs with at least floor(w/2) fractional columns including guards. Other runs use direct integer division.
+PiForge proposes q = floor(floor(x / 2^(b−64)) I / 2^(b+128)). The discarded dividend bits and reciprocal error together cost less than 2⁻⁶² before the last floor. Compute r = x − q d and, if r ≥ d, increment q once and subtract d from r. Acceptance requires 0 ≤ r < d. The final π division uses this method for eligible Chudnovsky GPU runs and for large dividends above 2³⁰ bits with GMP, subject to the operand bounds and at least floor(w/2) fractional columns including guards. Other runs use direct integer division.
 
 ## Parallel decimal conversion
 
 For at least 100,000 fractional columns including guards, PiForge uses a [scaled remainder tree](https://www.numberworld.org/y-cruncher/internals/radix-conversion.html). For W digit columns, choose the smallest power of two L ≥ ceil(W/384) and give each leaf ceil(W/L) digits. The excess leading positions are virtual zeros.
 
-The first split divides by 10^k, where k is half the padded width. To check the remainder, multiply the quotient by 5^k and shift left by k. The two halves share one reciprocal. Above 500 million columns, the engine normalizes them in sequence. It releases the divisor and reciprocal before allocating the W-byte output buffer.
+When starting from a decimal-scaled integer, the first split divides by 10^k, where k is half the padded width. To check the remainder, multiply the quotient by 5^k and shift left by k. The two halves share one reciprocal. Above 500 million columns, the engine normalizes them in sequence. It releases the divisor and reciprocal before allocating the W-byte output buffer.
 
 ### Starting with a safe margin
 
@@ -258,4 +286,4 @@ For the low child, only the fractional part matters. Reducing Y modulo 2^(p−k)
 
 At leaves of up to 384 digits, the CPU left-aligns the binary fraction on a 64-bit word boundary and multiplies by powers of ten to extract up to 19 digits per pass. Workers write directly to disjoint slices of the output. A leaf overlapping virtual padding checks the omitted digits for zero in a local buffer. Progress counts only requested fractional positions.
 
-For a full wide π result the buffer starts with `03`, reserving one real column for the decimal point. The extra zero preserves the integer for the modular audit. After checking both residues and the guards, PiForge replaces `03` with `3.` in place. A fractional slice needs no such prefix.
+For a full wide π result on the decimal-scaled path the buffer starts with `03`, reserving one real column for the decimal point. The extra zero preserves the integer for the modular audit. After checking both residues and the guards, PiForge replaces `03` with `3.` in place. A fractional slice needs no such prefix.
