@@ -1,10 +1,10 @@
-# PiForge Desktop 4.2
+# PiForge Desktop 4.2.1
 
 Calculate π, Euler’s number e, or the natural logarithm of 2 or 10. The Rust engine uses parallel CPU workers for every constant and can offload large π multiplications to a dedicated GPU. Digits are truncated. Three decimal places of π give `3.141`.
 
 ## Run on Windows
 
-1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-4.2-Windows-x64** under **Artifacts**.
+1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-4.2.1-Windows-x64** under **Artifacts**.
 2. Extract the entire ZIP and open **PiForge Desktop.exe**. Keep **piforge.exe** and **libgmp-10.dll** beside it.
 3. Select the constant in the title bar. Enter **Digits per batch**, such as `10M`. Leave **Start after** at zero, or enter a count of decimal places to skip.
 4. For π, choose **Auto**, a detected GPU or **CPU only**. **Use file** checks a decimal prefix during the first batch. **Extra verification** repeats the calculation with Ramanujan’s formula.
@@ -23,11 +23,15 @@ The optional **GMP 6.3.0** DLL accelerates CPU arithmetic. If it is absent, PiFo
 
 ### Native CPU and GPU speed test
 
-In a **New session**, select π, leave **Start after** at zero and enter **100M**. Choose your CPU or a dedicated GPU, click **Speed test** and then **Run test**. Repeat with the other device. A pinned GPU must finish at least one checked product. Auto can use the CPU alone. See the product count when the run finishes.
+In a **New session**, select π, leave **Start after** at zero and enter **100M**. Select a dedicated GPU and click **Speed test**. Turn on **Compare with a CPU-only run first** and click **Run test**. The two passes use the same digit count, checks and default worker count. The CPU pass runs first. Each pass resets the timer. The result reports how much the elapsed engine time changed relative to the CPU pass. This comparison is available for a specific card at 100K through 1B. Leave it off for a single run. A pinned GPU must finish at least one checked product. Auto can use the CPU alone. See the product count when the run finishes.
 
 The speed test uses the native Rust engine. It converts and checks all decimal places, releasing each block after the check. It writes no digit file or batch history. Engine time starts after setup and GPU calibration and includes conversion and arithmetic checks. The usual **Start calculation** button saves and reads back the result.
 
-Try **1B** before **10B**. For runs above 1B, choose an SSD with room for temporary scratch under **Save location**. Plan for roughly 160 GB free for a 10B speed test. The available memory, SSD and cooling all matter. In the 10B dialog, enter your own y-cruncher **Total Computation Time** in seconds for a comparison. A five-minute result requires over 33.33 million checked decimal places per second sustained through 10B. A 100M burst cannot establish that rate.
+While a test runs, **Series work** counts completed units in the splitting tree. The **overall** bar estimates progress with fixed stage weights. A full speed test allocates about 2% to setup and reaches about 33% after the series. A large merge can take much longer than its share of these units. Do not extrapolate remaining time from the percentage. Estimated digits per second uses a moving three-second window. After a completed pass, the readout uses checked digits divided by engine time.
+
+**GPU with transfers** accumulates the time spent inside successful device calls, including uploads, kernels and downloads. **CUDA transforms** measures part of that interval on the CUDA stream. Both can overlap CPU work. **Peak SSD mapped** tracks the largest simultaneous file reservations. It does not measure data physically written. **Copy result** includes completed stage times. If you cancel after computation starts, **Copy details** labels the test incomplete and keeps the counters without including the folder path.
+
+Try **1B** before **10B**. For runs above 1B, choose an SSD with room for temporary scratch under **Save location**. Prefer an unsynced folder such as `D:\PiScratch`. A OneDrive warning leaves your selected folder unchanged. Plan for roughly 160 GB free for a 10B speed test. The available memory, SSD and cooling all matter. In the 10B dialog, enter your own y-cruncher **Total Computation Time** in seconds for a comparison. A five-minute result requires over 33.33 million checked decimal places per second sustained through 10B. A 100M burst cannot establish that rate.
 
 The equivalent commands from the extracted Windows folder are
 
@@ -123,7 +127,7 @@ Run these PowerShell commands from the extracted folder. The first lists devices
 .\piforge.exe 10m --benchmark --gpu-device opencl:0
 ```
 
-The benchmark compares the two results and fails if no product reached the device. It excludes startup, calibration and disk output. Use `--cuda` to require native CUDA, `--gpu` to allow either backend, `--gpu-name TEXT` to require a matching model, or `--cpu` to skip GPU probing. Both automatic and manual GPU selection use a queue sized from calibration timings. When the queue fills, other CPU workers keep multiplying. CUDA and OpenCL pack product words and carry flags on the device to reduce transfer size. The GPU can start another product while the CPU resolves carries and checks the previous result.
+The benchmark compares the two results and fails if no product reached the device. It excludes startup, calibration and disk output. Use `--cuda` to require native CUDA, `--gpu` to allow either backend, `--gpu-name TEXT` to require a matching model, or `--cpu` to skip GPU probing. For jobs from 3M places, calibration measures operands just above a transform boundary when the device has room, covering the extra padding. The smallest ordinary GPU operation has at least 8,192 words per operand. Both automatic and manual selections limit the GPU queue by worker count and transform size. With eight or more workers, up to two regular products can occupy or wait for the device. When the queue fills, other CPU workers keep multiplying. CUDA and OpenCL pack product words and carry flags on the device to reduce transfer size. The GPU can start another product while the CPU resolves carries and checks the previous result.
 
 - A 24-thread machine uses the available logical processors by default. `--threads 8` limits CPU workers. CPU work includes small products, audits, the final formatting of decimal blocks and the independent Ramanujan check. In explicit GPU mode the final numerator product runs on the GPU even for tiny jobs if it fits.
 - When acceleration is enabled, jobs from about 100,000 places that fit the device transform limit can use GPU products for the square root, division and parallel decimal conversion. The program checks exact remainders. If the requested precision exceeds the device capacity for these stages, PiForge retains the CPU algorithms for them and continues to offload eligible series products.

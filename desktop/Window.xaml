@@ -124,6 +124,8 @@
                     <TextBlock Name="Target" FontSize="23" FontWeight="SemiBold"/>
                     <TextBlock Name="Device" TextWrapping="Wrap" Margin="0,4,0,0" Foreground="{StaticResource Accent}"/>
                     <TextBlock Name="Storage" Style="{StaticResource hint}" Margin="0,5,0,0" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Name="ScratchTip" Visibility="Collapsed" Margin="0,5,0,0" Foreground="#FAC884" TextWrapping="Wrap"
+                               Text="This folder appears to be in OneDrive. For scratch files, choose a local SSD folder outside sync in Save location."/>
                     <Border Style="{StaticResource card}" Margin="0,17,0,14" Padding="16">
                         <StackPanel>
                             <DockPanel>
@@ -139,7 +141,7 @@
                                     <TextBlock Name="Time" Text="—" Style="{StaticResource metric}" FontSize="17"/>
                                 </StackPanel>
                                 <StackPanel>
-                                    <TextBlock Text="Digits per second" Style="{StaticResource hint}"/>
+                                    <TextBlock Name="RateLabel" Text="Est. digits per second" Style="{StaticResource hint}"/>
                                     <TextBlock Name="Rate" Text="—" Style="{StaticResource metric}" FontSize="17" Foreground="{StaticResource Accent}"/>
                                 </StackPanel>
                                 <StackPanel>
@@ -147,10 +149,27 @@
                                     <TextBlock Name="Products" Text="—" Style="{StaticResource metric}" FontSize="17"/>
                                 </StackPanel>
                             </UniformGrid>
+                            <UniformGrid Rows="1" Name="Details" Margin="0,12,0,0">
+                                <StackPanel ToolTip="Time on the CUDA stream between unpacking and packing. Excludes transfers.">
+                                    <TextBlock Text="CUDA transforms" Style="{StaticResource hint}"/>
+                                    <TextBlock Name="CudaTime" Text="—" Style="{StaticResource metric}" FontSize="16"/>
+                                </StackPanel>
+                                <StackPanel ToolTip="Device calls including uploads, transforms and downloads. Excludes calibration, waits for the driver lock and CPU checks.">
+                                    <TextBlock Text="GPU with transfers" Style="{StaticResource hint}"/>
+                                    <TextBlock Name="DeviceTime" Text="—" Style="{StaticResource metric}" FontSize="16"/>
+                                </StackPanel>
+                                <StackPanel ToolTip="Largest simultaneous file mappings. Bytes reserved can exceed bytes physically written.">
+                                    <TextBlock Text="Peak SSD mapped" Style="{StaticResource hint}"/>
+                                    <TextBlock Name="Peak" Text="—" Style="{StaticResource metric}" FontSize="16"/>
+                                </StackPanel>
+                            </UniformGrid>
+                            <TextBlock Name="Workers" Style="{StaticResource hint}" Margin="0,11,0,0" Visibility="Collapsed" TextWrapping="Wrap"/>
                         </StackPanel>
                     </Border>
-                    <TextBlock Text="Times one native π calculation and its checks. No digit file, checkpoint or batch history entry is created."
+                    <TextBlock Text="Live speed and overall progress are estimates. Final speed uses checked digits. No digit file or batch history is saved."
                                Style="{StaticResource hint}" TextWrapping="Wrap"/>
+                    <CheckBox Name="Pair" Content="Compare with a CPU-only run first" Margin="0,14,0,0" Visibility="Collapsed"/>
+                    <TextBlock Name="PairResult" Visibility="Collapsed" Margin="0,10,0,0" Foreground="{StaticResource Accent}" TextWrapping="Wrap"/>
                     <StackPanel Name="Compare" Margin="0,13,0,0">
                         <DockPanel>
                             <TextBox Name="Baseline" DockPanel.Dock="Right" Width="127" Height="32" FontSize="14"

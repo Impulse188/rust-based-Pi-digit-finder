@@ -13,8 +13,17 @@ engine. It checks every block without saving a digit file. The reported
 time includes arithmetic and decimal checks. Setup and GPU calibration
 are separate. No saved batches or y-cruncher installation are needed.
 
+For an A/B test, choose 100M and pick a particular GPU. Open Speed test,
+turn on Compare with a CPU-only run first, and click Run test. The two
+passes time the same checked calculation in RAM. Each pass starts a new
+timer. The comparison is available up to 1B on a selected GPU.
+
+Series work counts tree operations. Overall progress and live speed are
+estimates. Only completed tests report a checked speed. Copy details on
+an interrupted test keeps the counters without claiming a finished result.
+
 Try 1B before a sustained 10B run. Above 1B, select a folder on a fast SSD
-for temporary scratch. At 10B, allow roughly 160 GB of free disk space.
+outside OneDrive for temporary scratch. At 10B, allow roughly 160 GB of free disk space.
 A 10B run can take much longer than five minutes. Compare compute time
 with the same precision and power settings on your own machine.
 

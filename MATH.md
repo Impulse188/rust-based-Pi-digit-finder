@@ -1,6 +1,6 @@
 # How PiForge checks the final decimal place
 
-PiForge 4.2 computes through decimal position d, including skipped places, with g extra guard digits. At working precision w = d + g it checks whether discarding those digits gives an unambiguous truncation and retries if necessary. The bounds below assume correct integer operations. Independent checks help detect arithmetic, conversion and storage faults.
+PiForge 4.2.1 computes through decimal position d, including skipped places, with g extra guard digits. At working precision w = d + g it checks whether discarding those digits gives an unambiguous truncation and retries if necessary. The bounds below assume correct integer operations. Independent checks help detect arithmetic, conversion and storage faults.
 
 ## Two formulas for π
 
@@ -64,7 +64,7 @@ The final ratio needs only T and Q. Along the rightmost branch, merges of at lea
 
 Rayon distributes independent subtrees and products across CPU workers. For large merges, PiForge can run products in sequence and release operands after their last use to limit peak scratch space. With multiple workers and 100,000 ≤ w ≤ 150,000,000, RAM and hybrid runs overlap the independent square root with the series. Above 150M and through 1B, this overlap requires at least eight workers and at least 48w bytes of available memory. Beyond 1B the engine shortens the ratio before allocating root scratch. Large splitting jobs with at least eight workers set a subtree limit from available bytes divided by 1024, bounded between 2²³ and 2²⁶ terms. Smaller branches are eligible for work stealing.
 
-The optional x64 GMP backend limits a native product to 2²⁴ combined 64-bit limbs on Windows and 2²⁷ on Linux. The same limits apply to the dividend for native division. Rust splits larger products recursively, retaining the final output allocation and restricting each native call to the platform limit. For x = x₀ + B x₁ and y = y₀ + B y₁ with B a power of 2⁶⁴, the middle coefficient is
+The optional x64 GMP backend limits a native product to 2²⁴ combined 64-bit limbs on Windows and 2²⁷ on Linux. The same limits apply to the dividend for native division. A voluntary three-product split is eligible while the number of concurrent large multiplication roots is at most one third of the worker count. The memory budget and size constraints still apply. Rust splits larger products recursively, retaining the final output allocation and restricting each native call to the platform limit. For x = x₀ + B x₁ and y = y₀ + B y₁ with B a power of 2⁶⁴, the middle coefficient is
 
 ```text
 x₀ y₁ + x₁ y₀ = x₀ y₀ + x₁ y₁ − (x₀ − x₁)(y₀ − y₁).
@@ -223,7 +223,7 @@ Both paths group four reconstructed coefficients into one raw limb X_i. Write X_
 
 For CUDA squares, both factors share the same host input and a device-to-device copy supplies the second operand. When there are at least two workers and 131,072 combined input words, the CPU can compute input residues in parallel with the device operation. Only the transfer branch holds the driver lock. Oversized products can feed eligible subproducts to the device. Each accepted product still requires a modular check.
 
-The device workspace requires 32N bytes, at most 2 GiB. CUDA uses at most half the free memory reported at startup. OpenCL caps the workspace at half the reported global memory and respects the largest single allocation. Calibration compares complete sample products with the CPU and sets a size threshold and queue budget. The budget counts transform points, allowing the equivalent of one to four transforms of the incoming size depending on measured speed. If the queue fills, workers can compute products on the CPU. With explicit GPU selection, the final Chudnovsky numerator product bypasses the queue and size thresholds when it fits the device.
+The device workspace requires 32N bytes, at most 2 GiB. CUDA uses at most half the free memory reported at startup. OpenCL caps the workspace at half the reported global memory and respects the largest single allocation. Calibration compares complete sample products with the CPU and sets a size threshold and queue budget. The budget limits both simultaneous reservations and total transform points. Its depth is the integer CPU-to-GPU time ratio clamped to one through four, capped at two with at least eight CPU workers. For a request of N points, the total reserved points including this request cannot exceed N times the depth. This prevents successively larger products from occupying an unbounded number of workers. Ordinary cutoffs are 8192, 32768 or 131072 words. At 3M places and above, the second test operand has 17 extra words when the larger transform fits. That probe measures the cost of crossing a power-of-two boundary. If the queue fills, workers can compute products on the CPU. With explicit GPU selection, the final Chudnovsky numerator product bypasses the queue and size thresholds when it fits the device.
 
 ## Fixed-point root and division
 

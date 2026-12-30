@@ -16,6 +16,12 @@ namespace PiForge
         internal double Rate = -1;
         readonly Queue<Point> recent = new Queue<Point>();
         internal long Converted, Products;
+        internal long Workers, PeakScratch, DeviceNs;
+        internal string Cpu = "";
+        internal readonly List<string> StageTimes = new List<string>();
+        internal string SeriesProgress {
+            get { return code == "series" ? "Series work  " + (100 * part).ToString("0.0", CultureInfo.InvariantCulture) + "%" : Stage; }
+        }
         internal double Milliseconds, Elapsed, Fraction, Remaining = -1;
         internal string Stage = "Starting the engine", Backend = "Choosing a compute device";
         readonly bool verify;
@@ -79,6 +85,20 @@ namespace PiForge
             Products = gpu;
             Milliseconds = ns / 1e6;
             string key = f[1];
+            if (key == "timing" && f[2] == "end") {
+                StageTimes.Add(Stage + "  " + (done / 1e9).ToString("0.000000", CultureInfo.InvariantCulture) + " s");
+                return;
+            }
+            if (key == "arithmetic") {
+                Workers = done;
+                Cpu = total == 1 ? "GMP x64" : "Portable Rust";
+                return;
+            }
+            if (key == "resources") {
+                PeakScratch = Math.Max(PeakScratch, done);
+                DeviceNs = Math.Max(DeviceNs, total);
+                return;
+            }
             if (key == "second") { second = true; return; }
             if (key == "computed") { Converted = Size; return; }
             if (key == "published") { Stage = "Saving batch checksum"; return; }

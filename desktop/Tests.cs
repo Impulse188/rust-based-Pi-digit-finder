@@ -51,6 +51,44 @@ namespace PiForge
             Check(SpeedTest.Result.Parse(cpu, 100000, DeviceChoice.Cpu).Rate == 400000
                 && SpeedTest.Result.Parse(gpu, 100000, card).Products == 4
                 && SpeedTest.Result.Parse(cpu, 100000, DeviceChoice.Auto).Seconds == .25, "Parse native times and products");
+            var baseline = SpeedTest.Result.Parse(cpu, 100000, DeviceChoice.Cpu);
+            var fast = SpeedTest.Result.Parse(gpu.Replace("0.250000", "0.200000").Replace("400000", "500000"), 100000, card);
+            Check(SpeedTest.Comparison(baseline, fast).Contains("20.0% less time with GPU")
+                && SpeedTest.Comparison(fast, baseline).Contains("25.0% more time with GPU")
+                && SpeedTest.Comparison(fast, fast).Contains("within 0.05%"), "CPU and GPU timing differences use the CPU as denominator");
+            var pair = new SpeedTest(d.Window, 100000000, path, card);
+            pair.Dialog.Show();
+            try {
+                Check(pair.Pair.Visibility == Visibility.Visible && pair.Pair.IsChecked == false,
+                    "CPU comparison is opt-in for selected GPU benchmarks in RAM");
+                pair.Pair.IsChecked = true;
+                SnapshotView(pair.Dialog, Path.Combine(previews, "comparison.png"));
+            } finally { pair.Dialog.Close(); }
+            var large = new SpeedTest(d.Window, Session.HybridLimit, Path.Combine(root, "OneDrive", "Scratch"), card);
+            large.Dialog.Show();
+            try {
+                Check(large.Pair.Visibility == Visibility.Collapsed &&
+                    large.Part<System.Windows.Controls.TextBlock>("ScratchTip").Visibility == Visibility.Visible,
+                    "Large single run flags a synced scratch path without running a second 10B test");
+                var partial = new Meter(Session.HybridLimit, 0, false, 0, 0, true);
+                partial.Feed("@PF1\tarithmetic\tbegin\t24\t1\t0\t0", 0);
+                partial.Feed("@PF1\tseries\tbegin\t0\t1000\t0\t0", .1);
+                partial.Feed("@PF1\tseries\ttick\t450\t1000\t500\t600000000", 119);
+                partial.Tick(119);
+                partial.Feed("@PF1\tseries\ttick\t470\t1000\t600\t700000000", 120);
+                partial.Feed("@PF1\tresources\ttick\t2000000000\t1040000000\t600\t700000000", 120);
+                partial.Tick(120);
+                large.UpdateView(partial, card, "Cancelled  ·  ");
+                large.Report(partial, false);
+                Check(large.Last == null && large.Summary.StartsWith("INCOMPLETE") && !large.Summary.Contains("PASS") &&
+                    !large.Summary.Contains(root) && large.Summary.Contains("24 CPU workers") &&
+                    large.Summary.Contains("Series work  47.0%") && large.Summary.Contains("16% overall") &&
+                    large.Summary.Contains("GPU products 600") && large.Summary.Contains("CUDA transforms 0.700 s") &&
+                    large.Summary.Contains("GPU with transfers 1.040 s") && large.Summary.Contains("Peak SSD mapped 2 GB") &&
+                    large.Part<System.Windows.Controls.TextBlock>("Rate").Text.StartsWith("≈ "),
+                    "Incomplete details report separate progress, real counters and clocks without paths or a passing result");
+                SnapshotView(large.Dialog, Path.Combine(previews, "partial.png"));
+            } finally { large.Dialog.Close(); }
             int rejected = 0;
             foreach (var invalid in new[] { gpu, cpu.Replace("100000", "100001"), cpu + "\n" + cpu,
                     cpu.Replace("PASS", "FAIL"), cpu.Replace("0.250000", "0.000000") }) {
@@ -79,6 +117,10 @@ namespace PiForge
                     && d.Data == null && d.Meter == null && Directory.GetFileSystemEntries(path).Length == 0,
                     "Real CPU benchmark leaves no session, digits or graph changes. " +
                     speed.Part<System.Windows.Controls.TextBlock>("Status").Text);
+                Check(speed.Summary.StartsWith("PASS") && speed.Summary.Contains("CPU workers") &&
+                    speed.Summary.Contains("Computing the series") && speed.Summary.Contains("Converting decimal digits") &&
+                    !speed.Summary.Contains(path) && speed.Pair.Visibility == Visibility.Collapsed,
+                    "CPU report includes measured stages and omits filesystem paths");
                 SnapshotView(speed.Dialog, Path.Combine(previews, "speed.png"));
             } finally { speed.Dialog.Close(); }
             d.Box("Amount").Text = "10M";

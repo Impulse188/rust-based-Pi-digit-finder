@@ -24,6 +24,8 @@ namespace PiForge
         readonly DeviceChoice device;
         CancellationTokenSource stop;
         bool closeAfter;
+        internal string Summary { get; private set; }
+        internal CheckBox Pair { get { return Part<CheckBox>("Pair"); } }
         internal Result Last { get; private set; }
 
         internal static bool Supports(long count)
@@ -132,6 +134,12 @@ namespace PiForge
                 ? Desktop.Bytes(BatchSizing.Workspace(count, false, true)) + " estimated SSD scratch  ·  " + path
                 : "RAM only  ·  " + Desktop.Bytes(BatchSizing.Workspace(count, false)) + " estimated workspace";
             Label("Storage").ToolTip = Label("Storage").Text;
+            if (hybrid && Regex.IsMatch(path, @"(?:^|[\\/])OneDrive(?: - [^\\/]+)?(?:[\\/]|$)",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                Label("ScratchTip").Visibility = Visibility.Visible;
+            Pair.Visibility = !hybrid && choice.Record != null ? Visibility.Visible : Visibility.Collapsed;
+            Part<System.Windows.Controls.Primitives.UniformGrid>("Details").Visibility =
+                hybrid || choice != DeviceChoice.Cpu ? Visibility.Visible : Visibility.Collapsed;
             Part<StackPanel>("Compare").Visibility = compare ? Visibility.Visible : Visibility.Collapsed;
             Part<TextBox>("Baseline").TextChanged += delegate { Compare(); };
             Compare();
@@ -141,9 +149,9 @@ namespace PiForge
                 else Cancel();
             };
             ActionButton("Copy").Click += delegate {
-                if (Last == null) return;
+                if (String.IsNullOrEmpty(Summary)) return;
                 try {
-                    Clipboard.SetText(Last.Line + Environment.NewLine + Label("Device").Text);
+                    Clipboard.SetText(Summary);
                     ActionButton("Copy").Content = "Copied";
                 } catch (System.Runtime.InteropServices.ExternalException) {
                     ActionButton("Copy").Content = "Retry copy";
@@ -182,27 +190,81 @@ namespace PiForge
             stop.Cancel();
         }
 
+        static string Seconds(double value)
+        {
+            return value.ToString(value < .001 ? "0.000000" : "0.000", En) + " s";
+        }
+
+        internal static string Comparison(Result cpu, Result gpu)
+        {
+            double delta = 100 * (gpu.Seconds - cpu.Seconds) / cpu.Seconds;
+            string difference = Math.Abs(delta) < .05 ? "within 0.05%" :
+                Math.Abs(delta).ToString("0.0", En) + (delta < 0 ? "% less time with GPU" : "% more time with GPU");
+            return "CPU " + Seconds(cpu.Seconds) + "   ·   CPU + GPU " + Seconds(gpu.Seconds) + "   ·   " + difference;
+        }
+
+        // The engine reports two different clocks. Device service already
+        // includes the CUDA stream time. Never add either to wall time.
+        internal void UpdateView(Meter m, DeviceChoice choice, string prefix)
+        {
+            Label("Device").Text = choice == DeviceChoice.Auto ? "Auto  ·  " + m.Backend : choice.Label;
+            Label("Time").Text = Desktop.Clock(m.Elapsed);
+            Label("Time").ToolTip = Seconds(m.Elapsed);
+            Label("Rate").Text = m.Fraction > .022 && m.Rate >= 0 ? "≈ " + Desktop.RateText(m.Rate) : "—";
+            Label("Products").Text = m.Products.ToString("N0", En);
+            Label("Status").Text = prefix + m.SeriesProgress;
+            Label("Progress").Text = "≈ " + Math.Floor(m.Fraction * 100).ToString(En) + "% overall";
+            Part<Border>("Bar").Width = Part<Border>("Track").ActualWidth * m.Fraction;
+            Label("CudaTime").Text = m.Milliseconds > 0 ? Seconds(m.Milliseconds / 1000) : "—";
+            Label("DeviceTime").Text = m.DeviceNs > 0 ? Seconds(m.DeviceNs / 1e9) : "—";
+            Label("Peak").Text = m.Workers == 0 ? "—" : Desktop.Bytes(m.PeakScratch);
+            Label("Workers").Visibility = m.Workers == 0 ? Visibility.Collapsed : Visibility.Visible;
+            Label("Workers").Text = m.Workers.ToString(En) + " CPU workers  ·  " + m.Cpu;
+        }
+
+        internal void Report(Meter m, bool complete)
+        {
+            // Copy only structured fields, never command lines, user paths
+            // or raw exception messages. A partial run is never a PASS.
+            var log = new StringBuilder();
+            log.AppendLine(complete ? Last.Line : "INCOMPLETE  |  " + digits.ToString(En) + " places requested");
+            log.AppendLine(Label("Device").Text);
+            if (m.Workers > 0) log.AppendLine(Label("Workers").Text);
+            if (!complete) log.AppendLine(m.SeriesProgress + "  ·  " + Label("Progress").Text);
+            log.AppendLine("Elapsed " + Seconds(m.Elapsed) + "  ·  GPU products " + m.Products.ToString(En));
+            log.AppendLine("CUDA transforms " + Label("CudaTime").Text + "  ·  GPU with transfers " + Label("DeviceTime").Text);
+            log.AppendLine("Peak SSD mapped " + Label("Peak").Text);
+            if (Label("PairResult").Visibility == Visibility.Visible) log.AppendLine(Label("PairResult").Text);
+            foreach (string stage in m.StageTimes) log.AppendLine(stage);
+            Summary = log.ToString().TrimEnd();
+            ActionButton("Copy").Content = complete ? "Copy result" : "Copy details";
+            ActionButton("Copy").Visibility = Visibility.Visible;
+        }
+
         internal async Task RunAsync()
         {
             if (stop != null) return;
             stop = new CancellationTokenSource();
             var token = stop.Token;
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(125) };
-            var meter = new Meter(digits, 0, false, 0, 0, true);
             var watch = new Stopwatch();
-            var track = Part<Border>("Track");
-            var bar = Part<Border>("Bar");
+            var meter = new Meter(digits, 0, false, 0, 0, true);
+            bool paired = Pair.Visibility == Visibility.Visible && Pair.IsChecked == true;
+            var active = paired ? DeviceChoice.Cpu : device;
+            string prefix = paired ? "1/2  ·  " : "";
+            Result baseline = null;
             Last = null;
+            Summary = null;
             Compare();
+            Pair.IsEnabled = false;
+            Label("PairResult").Visibility = Visibility.Collapsed;
             ActionButton("Start").IsEnabled = false;
             ActionButton("Dismiss").Content = "Cancel";
             ActionButton("Copy").Visibility = Visibility.Collapsed;
             Label("TimeLabel").Text = "Elapsed";
-            Label("Device").Text = device.Label;
+            Label("RateLabel").Text = "Est. digits per second";
+            UpdateView(meter, active, prefix);
             Label("Status").Text = "Preparing test…";
-            Label("Progress").Text = "";
-            Label("Time").Text = Label("Rate").Text = Label("Products").Text = "—";
-            bar.Width = 0;
             try {
                 if (digits > Session.RamLimit) {
                     long need = BatchSizing.Workspace(digits, false, true);
@@ -220,42 +282,64 @@ namespace PiForge
                     if (token.IsCancellationRequested) return;
                     lock (meter) {
                         meter.Tick(watch.Elapsed.TotalSeconds);
-                        Label("Time").Text = Desktop.Clock(meter.Elapsed);
-                        Label("Products").Text = meter.Products.ToString("N0", En);
-                        Label("Status").Text = meter.Stage;
-                        Label("Device").Text = device.Label + "  ·  " + meter.Backend;
-                        Label("Progress").Text = "≈ " + Math.Floor(meter.Fraction * 100).ToString(En) + "%";
-                        bar.Width = track.ActualWidth * meter.Fraction;
+                        UpdateView(meter, active, prefix);
                     }
                 };
-                watch.Start();
                 timer.Start();
-                var result = await Task.Run(() => Execute(digits, folder, device, line => {
-                    lock (meter) meter.Feed(line, watch.Elapsed.TotalSeconds);
-                }, token));
-                token.ThrowIfCancellationRequested();
+                // Each process exits and its stderr reader completes before
+                // the next pass gets a fresh meter and timer.
+                Result result;
+                while (true) {
+                    token.ThrowIfCancellationRequested();
+                    watch.Restart();
+                    result = await Task.Run(() => Execute(digits, folder, active, line => {
+                        lock (meter) meter.Feed(line, watch.Elapsed.TotalSeconds);
+                    }, token));
+                    watch.Stop();
+                    token.ThrowIfCancellationRequested();
+                    if (!paired || baseline != null) break;
+                    baseline = result;
+                    Label("PairResult").Text = "CPU only  ·  " + Seconds(baseline.Seconds) + "  ·  Checked";
+                    Label("PairResult").Visibility = Visibility.Visible;
+                    active = device;
+                    prefix = "2/2  ·  ";
+                    meter = new Meter(digits, 0, false, 0, 0, true);
+                    UpdateView(meter, active, prefix);
+                }
+                meter.Tick(watch.Elapsed.TotalSeconds);
+                UpdateView(meter, active, prefix);
                 Last = result;
+                if (baseline != null) Label("PairResult").Text = Comparison(baseline, result);
                 Label("Status").Text = "Passed all native checks";
                 Label("Progress").Text = "100%";
                 Label("Device").Text = device == DeviceChoice.Auto
                     ? (result.Products == 0 ? "Auto  ·  CPU" : "Auto  ·  " + meter.Backend) : device.Label;
                 Label("TimeLabel").Text = "Engine time";
+                Label("RateLabel").Text = "Digits per second";
                 Label("Time").Text = result.Seconds.ToString("0.000000", En) + " s";
                 Label("Time").ToolTip = Label("Time").Text;
                 Label("Rate").Text = result.Rate.ToString("N0", En);
                 Label("Products").Text = result.Products.ToString("N0", En);
-                bar.Width = track.ActualWidth;
-                ActionButton("Copy").Content = "Copy result";
-                ActionButton("Copy").Visibility = Visibility.Visible;
+                Part<Border>("Bar").Width = Part<Border>("Track").ActualWidth;
+                Report(meter, true);
                 Compare();
             } catch (OperationCanceledException) {
-                Label("Status").Text = "Test cancelled";
+                watch.Stop();
+                meter.Tick(watch.Elapsed.TotalSeconds);
+                UpdateView(meter, active, "Cancelled  ·  ");
+                if (meter.Workers > 0) Report(meter, false);
+                else Label("Status").Text = "Test cancelled";
             } catch (Exception ex) {
+                watch.Stop();
+                meter.Tick(watch.Elapsed.TotalSeconds);
+                UpdateView(meter, active, "");
                 Label("Status").Text = "Test failed. " + ex.GetBaseException().Message;
+                if (meter.Workers > 0) Report(meter, false);
             } finally {
                 timer.Stop();
                 stop.Dispose();
                 stop = null;
+                Pair.IsEnabled = true;
                 ActionButton("Start").Content = "Run again";
                 ActionButton("Start").IsEnabled = ActionButton("Dismiss").IsEnabled = true;
                 ActionButton("Dismiss").Content = "Close";
