@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
           path: previous
-          ref: ca0bbbefc3965fcf8b9442f1baf1c8b163304901
+          ref: 8a546b44e92340005447036a27b3277b15acfdd4
       - name: Build both releases with the same Rust toolchain
         run: |
           rustc -Vv
@@ -49,4 +49,6 @@ jobs:
       - name: Exercise bounded benchmark output, SSD spill and 24-worker scheduling
         run: |
           PIFORGE_RAM_MIB=0 PIFORGE_MAP_MIB=1 ./current/piforge 10m --speed-test --cpu --hybrid
-          ./current/piforge 100m --speed-test --cpu --threads 24
+          for version in previous current; do
+            /usr/bin/time -f "$version 100M 24 workers elapsed %e s, peak %M KiB" "./$version/piforge" 100m --speed-test --cpu --threads 24
+          done

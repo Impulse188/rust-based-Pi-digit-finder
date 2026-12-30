@@ -180,7 +180,7 @@
                           VerticalAlignment="Center" HorizontalAlignment="Center" Stretch="Uniform" Width="22" Height="19"/>
                 </Border>
                 <TextBlock Text="PiForge" FontSize="21" FontWeight="SemiBold" Margin="11,0,0,1"/>
-                <TextBlock Text="4.2" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
+                <TextBlock Text="4.2.1" Foreground="#8B9AB0" Margin="9,4,0,0" FontSize="13"/>
                 <Border Background="#0D121C" CornerRadius="9" BorderBrush="#293547" BorderThickness="1" Padding="3" Margin="26,0,0,0"
                         VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True"
                         ToolTip="Choose a constant before starting a session. Select New session to switch.">

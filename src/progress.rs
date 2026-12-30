@@ -22,10 +22,12 @@ fn elapsed_label(time: Duration) -> String {
 pub struct DeviceStats {
     products: AtomicU64,
     nanos: AtomicU64,
+    service: AtomicU64,
 }
 
 impl DeviceStats {
-    pub fn record(&self, cuda_ms: Option<f32>) {
+    pub fn record(&self, cuda_ms: Option<f32>, elapsed: Duration) {
+        self.service.fetch_add(elapsed.as_nanos() as u64, Relaxed);
         if let Some(ms) = cuda_ms {
             self.nanos.fetch_add((ms as f64 * 1e6) as u64, Relaxed);
         }
@@ -99,6 +101,14 @@ impl Progress {
         }
     }
 
+    fn resources(&self) {
+        // Peak live file mappings (bytes), and the sum of successful device
+        // calls with transfers (ns). Neither is a utilization percentage.
+        let (_, _, peak) = crate::swap::stats();
+        let service = self.device.get().map_or(0, |s| s.service.load(Relaxed));
+        self.event("resources", "tick", peak, service);
+    }
+
     fn desktop_stage<T>(&self, label: &str, total: u64, work: impl FnOnce(&AtomicU64) -> T) -> T {
         let code = match label {
             "Test dedicated GPU" => "device",
@@ -123,7 +133,8 @@ impl Progress {
             let result = work(&counter);
             (result, start.elapsed())
         };
-        let (result, duration) = if total == 0 {
+        let pulse = total != 0 || matches!(code, "audit" | "root" | "divide");
+        let (result, duration) = if !pulse {
             run()
         } else {
             thread::scope(|scope| {
@@ -132,6 +143,7 @@ impl Progress {
                 scope.spawn(move || {
                     while let Err(RecvTimeoutError::Timeout) = recv.recv_timeout(Duration::from_millis(125)) {
                         self.event(code, "tick", done.load(Relaxed), total);
+                        self.resources();
                     }
                 });
                 let output = run();
@@ -144,6 +156,7 @@ impl Progress {
             self.event("timing", "end", ns, 0);
         }
         self.event(code, "end", counter.load(Relaxed), total);
+        self.resources();
         result
     }
 
@@ -215,5 +228,14 @@ mod timing_tests {
         ] {
             assert_eq!(elapsed_label(Duration::from_nanos(ns)), text);
         }
+    }
+
+    #[test]
+    fn device_clock_includes_transfers_separately_from_cuda_events() {
+        let stats = DeviceStats::default();
+        stats.record(Some(1.25), Duration::from_millis(3));
+        stats.record(None, Duration::from_millis(7));
+        assert_eq!(stats.snapshot(), (2, 1_250_000));
+        assert_eq!(stats.service.load(Relaxed), 10_000_000);
     }
 }

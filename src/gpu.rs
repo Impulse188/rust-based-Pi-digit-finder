@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_POINTS: usize = 1 << 26;
+#[cfg(test)]
 const MIN_WORDS: usize = 2048;
 const AUTO_DIGITS: u64 = 100_000;
 // Leave small products on the calling worker. Larger transfers can hide
@@ -148,6 +149,7 @@ struct Session {
 // The atomic is advisory. The mutex protects every device operation.
 struct Queue {
     points: AtomicUsize,
+    slots: AtomicUsize,
     depth: usize,
 }
 
@@ -156,17 +158,20 @@ struct Ticket<'a>(&'a Queue, usize);
 impl Queue {
     fn new(cpu: Duration, gpu: Duration) -> Self {
         let depth = (cpu.as_nanos() / gpu.as_nanos().max(1)).clamp(1, 4) as usize;
-        Self { points: AtomicUsize::new(0), depth }
+        Self { points: AtomicUsize::new(0), slots: AtomicUsize::new(0), depth }
     }
     fn enter(&self, points: usize, force: bool) -> Option<Ticket<'_>> {
-        let mut busy = self.points.load(Relaxed);
-        loop {
-            let next = busy.checked_add(points)?;
-            if !force && next > self.depth * points { return None; }
-            match self.points.compare_exchange_weak(busy, next, Relaxed, Relaxed) {
-                Ok(_) => break,
-                Err(now) => busy = now,
-            }
+        // A points-only limit permits a long queue of successively larger
+        // transforms. Bound the number of workers waiting on the driver too.
+        self.slots.fetch_update(Relaxed, Relaxed, |n| {
+            if force || n < self.depth { n.checked_add(1) } else { None }
+        }).ok()?;
+        let limit = self.depth.saturating_mul(points);
+        if self.points.fetch_update(Relaxed, Relaxed, |busy| {
+            busy.checked_add(points).filter(|&next| force || next <= limit)
+        }).is_err() {
+            self.slots.fetch_sub(1, Relaxed);
+            return None;
         }
         Some(Ticket(self, points))
     }
@@ -175,6 +180,7 @@ impl Queue {
 impl Drop for Ticket<'_> {
     fn drop(&mut self) {
         self.0.points.fetch_sub(self.1, Relaxed);
+        self.0.slots.fetch_sub(1, Relaxed);
     }
 }
 
@@ -277,16 +283,18 @@ impl Accelerator {
         let (name, max_points) = driver.properties();
         let mut report = name.clone();
         for words in [8192, 32_768, 131_072] {
-            // On large runs let Auto test a 1M-point transform before
-            // rejecting cards whose small products are launch-bound.
-            if words > 32_768 && (mode != Mode::Auto || digits < 3_000_000) {
+            if words > 32_768 && digits < 3_000_000 {
                 break;
             }
+            // The old probe ended 17 limbs *below* a radix boundary. Real
+            // operands just above that boundary need twice as many points.
+            // Test the padded cost at the proposed minimum on large jobs.
+            let extra = if digits >= 3_000_000 && 16 * words <= max_points { 17 } else { 0 };
             if 8 * words > max_points {
                 break;
             }
             let a = sample(words, 0xe8f1_239d_a864_27bc);
-            let b = sample(words - 17, 0x54cb_a631_b9e8_0001);
+            let b = sample(words + extra, 0x54cb_a631_b9e8_0001);
             let start = Instant::now();
             let reference = crate::cpu::mul(&a, &b);
             let first = start.elapsed();
@@ -315,15 +323,14 @@ impl Accelerator {
             );
             let faster = gpu < cpu.mul_f64(0.90);
             if mode != Mode::Auto || faster {
-                let queue = Queue::new(cpu, gpu);
-                // Tiny products are launch-bound. In explicit mode lower the
-                // cutoff only when even the first sample wins decisively.
-                let threshold = if mode != Mode::Auto && words == 8192 && queue.depth == 4 {
-                    MIN_WORDS
-                } else {
-                    words
-                };
-                chosen = Some((threshold, queue));
+                // A pinned card still has to do actual work. Never extrapolate
+                // a win at 8192 down to 2048. On a wide CPU leave at most one
+                // worker waiting while another owns the device.
+                let mut queue = Queue::new(cpu, gpu);
+                if rayon::current_num_threads() >= 8 {
+                    queue.depth = queue.depth.min(2);
+                }
+                chosen = Some((words, queue));
             }
             if faster {
                 break;
@@ -392,6 +399,7 @@ impl Accelerator {
             if session.failure.is_some() {
                 return None;
             }
+            let started = Instant::now();
             let packed = match session.driver.transfer(a, b) {
                 Ok(packed) => packed,
                 Err(e) => {
@@ -403,10 +411,10 @@ impl Accelerator {
                 Backend::Cuda(d) => Some(d.last_ms),
                 _ => None,
             };
-            Some((packed, timing))
+            Some((packed, timing, started.elapsed()))
         };
         let check_inputs = || input_residues(a, b);
-        let ((packed, timing), expected) =
+        let ((packed, timing, service), expected) =
             if words >= OVERLAP_WORDS && rayon::current_num_threads() > 1 {
                 let (result, expected) = rayon::join(transfer, check_inputs);
                 (result?, expected)
@@ -417,7 +425,7 @@ impl Accelerator {
         match certify(packed, words, expected) {
             Ok(product) => {
                 self.count.fetch_add(1, Relaxed);
-                self.stats.record(timing);
+                self.stats.record(timing, service);
                 Some(product)
             }
             Err(e) => {
@@ -876,6 +884,21 @@ mod tests {
         assert_eq!(fast.points.load(Relaxed), 0);
         let _held = slow.enter(8192, false).unwrap();
         assert!(slow.enter(8192, false).is_none());
+    }
+
+    #[test]
+    fn growing_transforms_do_not_queue_an_unbounded_number_of_workers() {
+        let q = Queue::new(Duration::from_millis(2), Duration::from_millis(1));
+        let a = q.enter(2048, false).unwrap();
+        let b = q.enter(8192, false).unwrap();
+        assert!(q.enter(1 << 20, false).is_none());
+        drop((a, b));
+        let large = q.enter(1 << 20, false).unwrap();
+        assert!(q.enter(1024, false).is_none());
+        let other = q.enter(1 << 20, false).unwrap();
+        drop((large, other));
+        assert_eq!(q.slots.load(Relaxed), 0);
+        assert_eq!(q.points.load(Relaxed), 0);
     }
 
     #[test]

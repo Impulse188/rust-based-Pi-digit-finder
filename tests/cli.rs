@@ -294,6 +294,22 @@ fn hybrid_spills_and_checks_the_same_digits_without_checkpoints() {
 }
 
 #[test]
+fn desktop_reports_real_spill_and_worker_count_before_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = pi().current_dir(dir.path())
+        .env("PIFORGE_DESKTOP", "1").env("PIFORGE_RAM_MIB", "0").env("PIFORGE_MAP_MIB", "1")
+        .args(["1m", "--cpu", "--speed-test", "--work-dir", ".", "-j", "2"]).output().unwrap();
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(log.contains("@PF1\tarithmetic\tbegin\t2\t"));
+    assert!(log.lines().any(|line| {
+        let fields: Vec<_> = line.split('\t').collect();
+        fields.len() == 7 && fields[..3] == ["@PF1", "resources", "tick"]
+            && fields[3].parse::<u64>().unwrap() >= 1 << 20 && fields[4..] == ["0", "0", "0"]
+    }), "{log}");
+    assert!(success(out).starts_with(b"PASS  Native"));
+}
+
+#[test]
 fn native_speed_test_keeps_no_digit_file_and_checks_every_block() {
     for size in ["100000", "1300003"] {
         let tmp = tempfile::tempdir().unwrap();

@@ -243,7 +243,12 @@ impl Plan<'_> {
             }
         }
         let required = size > self.limit;
-        let candidate = required || (root && y.len() * 4 >= x.len() * 3);
+        // An optional Karatsuba split buys parallelism at the price of
+        // extra work. If an independent job already sits on this worker's
+        // deque, let idle workers steal it and do this product in one GMP
+        // call. Required platform splits are never skipped.
+        let candidate = required || (root && size >= PARALLEL && y.len() * 4 >= x.len() * 3
+            && rayon::current_thread_has_pending_tasks() != Some(true));
         // Never block a worker waiting for another worker's scratch.
         let _permit = if candidate { Permit::try_get(size) } else { None };
         let parallel = _permit.is_some() || (candidate && self.force_fork);

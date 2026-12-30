@@ -1,4 +1,4 @@
-PiForge Desktop 4.2  |  Windows x64
+PiForge Desktop 4.2.1  |  Windows x64
 
 Extract the full ZIP and open PiForge Desktop.exe. Keep piforge.exe and
 libgmp-10.dll beside it. The DLL accelerates CPU arithmetic. Without it,

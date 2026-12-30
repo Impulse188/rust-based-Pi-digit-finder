@@ -110,6 +110,7 @@ fn run(options: Options) -> Result<(), String> {
 
     if total >= 100_000 {
         ui.note(if cpu::active() { "CPU arithmetic: GMP x64" } else { "CPU arithmetic: portable Rust" });
+        ui.event("arithmetic", "begin", rayon::current_num_threads() as u64, u64::from(cpu::active()));
     }
     if let Target::Check(path) = &target {
         let file = files::open_check(path, digits)?;
