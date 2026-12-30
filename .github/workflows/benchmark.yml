@@ -46,7 +46,7 @@ jobs:
             echo "80d35f8d6792171abe08f789d6a7815a0c251603426a170df6f59f37748fc474  $version-100m.txt" | sha256sum -c -
           done
           cmp previous-100m.txt current-100m.txt
-      - name: Exercise bounded benchmark output, SSD spill and 24-worker scheduling
+      - name: Compare 24-worker scheduling and check bounded output and forced SSD spill
         run: |
           PIFORGE_RAM_MIB=0 PIFORGE_MAP_MIB=1 ./current/piforge 10m --speed-test --cpu --hybrid
           for version in previous current; do

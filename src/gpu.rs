@@ -160,16 +160,23 @@ impl Queue {
         let depth = (cpu.as_nanos() / gpu.as_nanos().max(1)).clamp(1, 4) as usize;
         Self { points: AtomicUsize::new(0), slots: AtomicUsize::new(0), depth }
     }
+    fn claim(counter: &AtomicUsize, amount: usize, limit: usize) -> bool {
+        let mut old = counter.load(Relaxed);
+        loop {
+            let Some(next) = old.checked_add(amount) else { return false };
+            if next > limit { return false; }
+            match counter.compare_exchange_weak(old, next, Relaxed, Relaxed) {
+                Ok(_) => return true,
+                Err(now) => old = now,
+            }
+        }
+    }
     fn enter(&self, points: usize, force: bool) -> Option<Ticket<'_>> {
         // A points-only limit permits a long queue of successively larger
         // transforms. Bound the number of workers waiting on the driver too.
-        self.slots.fetch_update(Relaxed, Relaxed, |n| {
-            if force || n < self.depth { n.checked_add(1) } else { None }
-        }).ok()?;
-        let limit = self.depth.saturating_mul(points);
-        if self.points.fetch_update(Relaxed, Relaxed, |busy| {
-            busy.checked_add(points).filter(|&next| force || next <= limit)
-        }).is_err() {
+        let depth = if force { usize::MAX } else { self.depth };
+        if !Self::claim(&self.slots, 1, depth) { return None; }
+        if !Self::claim(&self.points, points, depth.saturating_mul(points)) {
             self.slots.fetch_sub(1, Relaxed);
             return None;
         }

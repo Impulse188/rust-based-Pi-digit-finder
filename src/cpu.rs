@@ -84,6 +84,28 @@ const FORK_BUDGET: usize = 1 << 29;
 static EXTRA: AtomicUsize = AtomicUsize::new(0);
 struct Permit(usize);
 
+// A voluntary Karatsuba split adds work to expose three independent
+// products. Count concurrent large roots to avoid doing that repeatedly
+// when the outer series tree already exposes plenty of work.
+static ROOTS: AtomicUsize = AtomicUsize::new(0);
+struct LargeRoot(usize);
+
+impl LargeRoot {
+    fn start() -> Self {
+        Self(ROOTS.fetch_add(1, Relaxed) + 1)
+    }
+
+    fn room(active: usize, threads: usize) -> bool {
+        active <= threads / 3
+    }
+}
+
+impl Drop for LargeRoot {
+    fn drop(&mut self) {
+        ROOTS.fetch_sub(1, Relaxed);
+    }
+}
+
 impl Permit {
     fn try_get(size: usize) -> Option<Self> {
         if !(PARALLEL..=MAX_FORK).contains(&size) || rayon::current_num_threads() < 8 {
@@ -243,12 +265,9 @@ impl Plan<'_> {
             }
         }
         let required = size > self.limit;
-        // An optional Karatsuba split buys parallelism at the price of
-        // extra work. If an independent job already sits on this worker's
-        // deque, let idle workers steal it and do this product in one GMP
-        // call. Required platform splits are never skipped.
-        let candidate = required || (root && size >= PARALLEL && y.len() * 4 >= x.len() * 3
-            && rayon::current_thread_has_pending_tasks() != Some(true));
+        let active = (root && size >= PARALLEL).then(LargeRoot::start);
+        let candidate = required || (root && y.len() * 4 >= x.len() * 3 &&
+            (self.force_fork || active.as_ref().is_some_and(|r| LargeRoot::room(r.0, rayon::current_num_threads()))));
         // Never block a worker waiting for another worker's scratch.
         let _permit = if candidate { Permit::try_get(size) } else { None };
         let parallel = _permit.is_some() || (candidate && self.force_fork);
@@ -396,6 +415,13 @@ pub fn exact(mut x: Natural, d: &Natural) -> Natural {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_product_budget_reserves_room_for_other_roots() {
+        assert!(LargeRoot::room(8, 24));
+        assert!(!LargeRoot::room(9, 24));
+        assert!(!LargeRoot::room(3, 8));
+    }
 
     #[test]
     fn forced_small_limits_and_karatsuba_cross_carries() {
