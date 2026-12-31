@@ -7,8 +7,8 @@ permissions: {}
 concurrency: piforge-release-4-2-1
 jobs:
   publish:
-    # This one-shot job only runs directly after the reviewed release source.
-    if: github.repository == 'Impulse188/rust-based-Pi-digit-finder' && github.event.before == '74f92b3c59311280c2b1cd11da9c0bf949fdc5a7'
+    # This one-shot job only runs directly after the initial release attempt.
+    if: github.repository == 'Impulse188/rust-based-Pi-digit-finder' && github.event.before == '1b3c3af23b3f05ef2c1f54d8c74408e933ef57d1'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -17,6 +17,8 @@ jobs:
     env:
       GH_REPO: ${{ github.repository }}
       TAG: v4.2.1
+      RELEASE_COMMIT: 1b3c3af23b3f05ef2c1f54d8c74408e933ef57d1
+      RELEASE_ID: "505434715"
       WIN: PiForge-4.2.1-Windows-x64.zip
       MAC: PiForge-4.2.1-macOS-arm64.zip
     steps:
@@ -36,30 +38,26 @@ jobs:
           sha256sum --check SHA256SUMS.txt
           unzip -tq "$WIN"
           unzip -tq "$MAC"
-      - name: Create the release with both ZIPs and checksums
+      - name: Check the release returned by GitHub and finish publishing if still a draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1 || gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            echo "The release or tag already exists. No changes made."
-            exit 1
-          fi
-          cat > notes.md <<'NOTES'
-          PiForge calculates and verifies decimal digits of π, e, ln(2) and ln(10). Each package includes a desktop app, the Rust command-line engine and its native GMP library.
-
-          ## Apple Silicon · macOS 13 or later
-          Download **PiForge-4.2.1-macOS-arm64.zip**, unzip it and drag **PiForge.app** to Applications. This build uses the multithreaded ARM64 CPU. It includes batch continuation, progress and timing, a speed test, verification and optional checkpoints. It has an ad hoc signature and has not been notarized by Apple. Review [Apple’s guidance for downloaded apps](https://support.apple.com/en-us/102445) if macOS displays a warning.
-
-          ## Windows x64
-          Download **PiForge-4.2.1-Windows-x64.zip** and extract the entire folder. Open **PiForge Desktop.exe**. Keep the included worker and GMP DLL beside it. This is the same Windows package distributed in the 4.2.1 preview, with optional CUDA and OpenCL acceleration and CPU versus GPU comparisons.
-
-          ## Quick check
-          For a first calculation, choose π and enter **1M**. The apps check the arithmetic and read back the saved file. **Speed test** checks the digits without saving them. The attached **SHA256SUMS.txt** lists the checksum of each ZIP.
-
-          [Mac build and tests](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/runs/52977732087) · [Windows build and tests](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/runs/52729978719)
-          NOTES
-          gh release create "$TAG" "$WIN" "$MAC" SHA256SUMS.txt --target "$GITHUB_SHA" --title "PiForge 4.2.1 for Apple Silicon and Windows" --notes-file notes.md
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq '.sha')" = "$RELEASE_COMMIT"
+          release="repos/$GH_REPO/releases/$RELEASE_ID"
+          gh api "$release" > status.json
+          jq '{id,tag_name,author:.author.login,draft,prerelease,html_url,assets:[.assets[] | {name,state,digest}]}' status.json
+          jq -e --arg t "$TAG" --arg w "$WIN" --arg m "$MAC" '(.tag_name == $t) and (.prerelease == false) and (.assets | length == 3) and ([.assets[] | select(.state == "uploaded") | .name] | sort == ([$w, $m, "SHA256SUMS.txt"] | sort))' status.json
+          for file in "$WIN" "$MAC" SHA256SUMS.txt; do
+            asset="$(jq -re --arg f "$file" '.assets[] | select(.name == $f) | .id' status.json)"
+            gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$asset" > check.bin
+            cmp "$file" check.bin
+          done
+          for try in 1 2 3; do
+            if [ "$(gh api "$release" --jq '.draft')" != true ]; then break; fi
+            if gh api -X PATCH "$release" -F draft=false --jq '.html_url'; then break; fi
+            sleep 5
+          done
       - name: Verify published status and re-download both release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,8 +66,10 @@ jobs:
           gh api "repos/$GH_REPO/releases/tags/$TAG" > published.json
           jq -e --arg w "$WIN" --arg m "$MAC" '(.draft == false) and (.prerelease == false) and (.assets | length == 3) and ([.assets[] | select(.state == "uploaded") | .name] | sort == ([$w, $m, "SHA256SUMS.txt"] | sort))' published.json
           jq -r '.html_url, (.assets[] | [.browser_download_url, .size, .digest] | @tsv)' published.json
-          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq '.sha')" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq '.sha')" = "$RELEASE_COMMIT"
           mkdir verify
-          gh release download "$TAG" --dir verify
+          for file in "$WIN" "$MAC" SHA256SUMS.txt; do
+            curl -fLsS --retry 4 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$TAG/$file" -o "verify/$file"
+          done
           cmp SHA256SUMS.txt verify/SHA256SUMS.txt
           (cd verify && sha256sum --check SHA256SUMS.txt)
