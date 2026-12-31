@@ -113,11 +113,25 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
               try String(contentsOf: first, encoding: .utf8) == "3.14159265358979323846264338327950288419716939937510\n"
         else { throw Problem(model.error ?? "Verified prefix mismatch.") }
         model.verify = false
+        model.prefix = first
         model.amount = "10"; model.start()
         try await waitForRun()
         guard model.succeeded, model.batches == 2, model.offset == "60",
               model.preview == "5820974944", model.savedDigits == 60, model.totalSeconds > 0
         else { throw Problem(model.error ?? "Continuation failed.") }
+        guard model.prefix == nil, try String(contentsOf: first, encoding: .utf8).count == 53 else {
+            throw Problem("Prefix validation changed the input.")
+        }
+        model.reset()
+        model.checkpoint = true
+        model.amount = "20"; model.start()
+        try await waitForRun()
+        guard model.succeeded && model.offset == "20" else { throw Problem(model.error ?? "Checkpoint save failed.") }
+        model.amount = "30"; model.start()
+        try await waitForRun()
+        guard model.succeeded && model.preview == "264338327950288419716939937510" else {
+            throw Problem(model.error ?? "Checkpoint extension mismatch.")
+        }
         model.reset()
         model.amount = "100K"; model.start(speedTest: true)
         try await waitForRun()
