@@ -1,0 +1,70 @@
+name: PiForge Apple Silicon
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, v2]
+    paths:
+      - 'mac/**'
+      - 'native/macos-gmp.sh'
+      - 'src/**'
+      - 'tests/**'
+      - 'reference/**'
+      - 'Cargo.*'
+      - 'build.rs'
+      - 'desktop/Icon.base64'
+      - '.github/workflows/macos.yml'
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check Apple Silicon runner
+        run: |
+          test "$(uname -m)" = arm64
+          sw_vers
+          swiftc -version
+          rustup default stable
+          rustc -Vv | grep 'host: aarch64-apple-darwin'
+      - uses: actions/cache@v4
+        id: gmp
+        with:
+          path: native-mac
+          key: mac-gmp-arm64-v1-${{ hashFiles('native/macos-gmp.sh') }}
+      - name: Compile the native arm64 GMP library
+        if: steps.gmp.outputs.cache-hit != 'true'
+        run: bash native/macos-gmp.sh
+      - uses: actions/cache@v4
+        id: worker
+        with:
+          path: target/release/piforge
+          key: mac-worker-arm64-v1-${{ hashFiles('src/**', 'Cargo.*', 'native/macos-gmp.sh', 'tests/**', 'reference/**', 'build.rs') }}
+      - name: Compile the Apple Silicon engine and run Rust tests
+        if: steps.worker.outputs.cache-hit != 'true'
+        env:
+          PIFORGE_REQUIRE_GMP: '1'
+        run: |
+          mkdir -p target/release/deps
+          cp native-mac/libgmp.10.dylib target/release/
+          cp native-mac/libgmp.10.dylib target/release/deps/
+          cargo test --release --locked -- --include-ignored
+          cargo build --release --locked
+      - name: Verify the ARM binary and compare a million digits with MPFR
+        run: |
+          exe=target/release/piforge
+          cp native-mac/libgmp.10.dylib target/release/
+          test "$(lipo -archs "$exe")" = arm64
+          "$exe" --version
+          "$exe" 1m --cpu --verify -o test.txt 2>&1 | tee trace.txt
+          grep 'CPU arithmetic: GMP arm64' trace.txt
+          echo "b50ea720602439dcb8a56265b75fadfa4d0a0fbd46d9705693dde14b8a053fb0  test.txt" | shasum -a 256 -c -
+          "$exe" 1m --check test.txt
+          PIFORGE_PORTABLE=1 "$exe" 100k --cpu --speed-test
+          "$exe" 10m --cpu --speed-test

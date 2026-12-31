@@ -8,3 +8,5 @@
 /previews/
 .piforge-hybrid/
 /PiForge CPU.exe
+/native-mac/
+/dist-mac/

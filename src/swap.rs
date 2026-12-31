@@ -305,6 +305,65 @@ mod platform {
     }
 }
 
+#[cfg(all(target_os = "macos", target_pointer_width = "64"))]
+mod platform {
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+    use std::path::Path;
+    use std::ptr;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    pub type Directory = File;
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+
+    pub fn open(path: &Path) -> Result<Directory, String> {
+        File::open(path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn map(dir: &Directory, size: usize) -> *mut u8 {
+        // Use a stack-only, exclusive filename relative to the open directory.
+        // Unlink immediately so cancellation cannot leave a large scratch file.
+        let mut name = *b".piforge-000000000000000000000000\0";
+        let mut id = (std::process::id() as u128) << 64 | SERIAL.fetch_add(1, Relaxed) as u128;
+        for byte in &mut name[9..33] {
+            *byte = b'a' + (id & 15) as u8;
+            id >>= 4;
+        }
+        // SAFETY: openat takes a promoted C int for the mode on Darwin.
+        // The file is private, positioned at zero and preallocated in full
+        // before extending it and exposing its pages to the allocator.
+        unsafe {
+            let path = name.as_ptr().cast::<libc::c_char>();
+            let fd = libc::openat(dir.as_raw_fd(), path,
+                libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC | libc::O_RDWR,
+                0o600 as libc::c_int);
+            if fd < 0 { return ptr::null_mut(); }
+            let len = size as libc::off_t;
+            let mut store = libc::fstore_t {
+                fst_flags: libc::F_ALLOCATEALL as _,
+                fst_posmode: libc::F_PEOFPOSMODE as _,
+                fst_offset: 0, fst_length: len, fst_bytesalloc: 0,
+            };
+            let address = if libc::unlinkat(dir.as_raw_fd(), path, 0) == 0
+                && libc::fcntl(fd, libc::F_PREALLOCATE, &mut store as *mut libc::fstore_t) == 0
+                && libc::ftruncate(fd, len) == 0
+            {
+                libc::mmap(ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE,
+                           libc::MAP_SHARED, fd, 0)
+            } else { libc::MAP_FAILED };
+            libc::close(fd);
+            if address == libc::MAP_FAILED { return ptr::null_mut(); }
+            if address.is_null() { libc::munmap(address, size); }
+            address.cast()
+        }
+    }
+
+    pub unsafe fn unmap(p: *mut u8, size: usize) {
+        // SAFETY: the caller has removed this exclusive mapping from VIEWS.
+        unsafe { libc::munmap(p.cast(), size) };
+    }
+}
+
 #[cfg(all(windows, target_pointer_width = "64"))]
 mod platform {
     use std::os::windows::ffi::OsStrExt;
@@ -391,12 +450,12 @@ mod platform {
     }
 }
 
-#[cfg(not(all(any(windows, target_os = "linux"), target_pointer_width = "64")))]
+#[cfg(not(all(any(windows, target_os = "linux", target_os = "macos"), target_pointer_width = "64")))]
 mod platform {
     use std::path::Path;
     pub type Directory = ();
     pub fn open(_: &Path) -> Result<Directory, String> {
-        Err("file-backed scratch requires 64-bit Windows or Linux".into())
+        Err("file-backed scratch requires 64-bit Windows, macOS or Linux".into())
     }
     pub fn map(_: &Directory, _: usize) -> *mut u8 {
         std::ptr::null_mut()
@@ -404,7 +463,7 @@ mod platform {
     pub unsafe fn unmap(_: *mut u8, _: usize) {}
 }
 
-#[cfg(all(test, any(windows, target_os = "linux"), target_pointer_width = "64"))]
+#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos"), target_pointer_width = "64"))]
 mod tests {
     use super::*;
 
@@ -514,7 +573,7 @@ mod tests {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn available(path: &Path) -> Option<u64> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let path = CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -545,7 +604,7 @@ pub fn available(path: &Path) -> Option<u64> {
     };
     (result != 0).then_some(bytes)
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn available(_: &Path) -> Option<u64> {
     None
 }
@@ -576,5 +635,18 @@ pub fn available_ram() -> Option<u64> {
     Some(available)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn available_ram() -> Option<u64> { None }
+
+
+// macOS shares physical memory with the GPU. Use a conservative planning
+// allowance rather than treating installed RAM as free application memory.
+#[cfg(target_os = "macos")]
+pub fn available_ram() -> Option<u64> {
+    let mut bytes = 0u64;
+    let mut len = std::mem::size_of_val(&bytes);
+    // SAFETY: read the 64-bit hw.memsize field into a matching output buffer.
+    let ok = unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(),
+        std::ptr::addr_of_mut!(bytes).cast(), &mut len, std::ptr::null_mut(), 0) };
+    (ok == 0 && len == 8 && bytes > 0).then_some(bytes - bytes / 3)
+}

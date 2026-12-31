@@ -1,4 +1,4 @@
-//! Optional x64 GMP dispatch. Rust retains ownership of every operand/result.
+//! Optional x64 and Apple Silicon GMP dispatch. Rust retains ownership of every operand/result.
 //! Synchronous mpn calls with 64-bit limbs. Only the add/subtract kernels
 //! use in-place operands, as permitted by GMP.
 //! All native calculations still go through the independent arithmetic audit.
@@ -26,7 +26,8 @@ struct Api {
 static API: OnceLock<Option<Api>> = OnceLock::new();
 
 fn load() -> Option<Api> {
-    if !cfg!(target_arch = "x86_64") || std::env::var_os("PIFORGE_PORTABLE").is_some() {
+    if !cfg!(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))
+        || std::env::var_os("PIFORGE_PORTABLE").is_some() {
         return None;
     }
     // SAFETY: On Windows only load the adjacent replaceable GMP DLL,
@@ -40,11 +41,24 @@ fn load() -> Option<Api> {
         }
         #[cfg(target_os = "linux")]
         { unsafe { Library::new("libgmp.so.10") }.ok()? }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        {
+            // Resolve the replaceable dylib relative to our executable, even
+            // when Finder has launched the app from a translocated location.
+            let exe = std::env::current_exe().ok()?;
+            let dir = exe.parent()?;
+            let lib = if dir.ends_with("Contents/MacOS") {
+                dir.parent()?.join("Frameworks")
+            } else {
+                dir.to_path_buf()
+            };
+            unsafe { Library::new(lib.join("libgmp.10.dylib")) }.ok()?
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         { return None }
     };
     // SAFETY: GMP ABI 10 has signed C long mp_size_t on the supported
-    // x86_64 targets. The original library handle outlives every function.
+    // 64-bit targets. The original library handle outlives every function.
     unsafe {
         let bits = *library.get::<*const i32>(b"__gmp_bits_per_limb\0").ok()?;
         if bits.is_null() || *bits != 64 {
