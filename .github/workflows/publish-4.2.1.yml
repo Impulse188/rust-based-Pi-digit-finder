@@ -7,8 +7,8 @@ permissions: {}
 concurrency: piforge-release-4-2-1
 jobs:
   publish:
-    # This one-shot job only runs directly after the initial release attempt.
-    if: github.repository == 'Impulse188/rust-based-Pi-digit-finder' && github.event.before == '1b3c3af23b3f05ef2c1f54d8c74408e933ef57d1'
+    # This one-shot job only runs for this tagged build and the checked branch state.
+    if: github.repository == 'Impulse188/rust-based-Pi-digit-finder' && github.event.before == '23f15bab556899294f07e67778da80556edf9ebc'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -18,7 +18,6 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: v4.2.1
       RELEASE_COMMIT: 1b3c3af23b3f05ef2c1f54d8c74408e933ef57d1
-      RELEASE_ID: "505434715"
       WIN: PiForge-4.2.1-Windows-x64.zip
       MAC: PiForge-4.2.1-macOS-arm64.zip
     steps:
@@ -38,13 +37,50 @@ jobs:
           sha256sum --check SHA256SUMS.txt
           unzip -tq "$WIN"
           unzip -tq "$MAC"
-      - name: Check the release returned by GitHub and finish publishing if still a draft
+      - name: Resolve release by verified tag and stage any missing files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq '.sha')" = "$RELEASE_COMMIT"
-          release="repos/$GH_REPO/releases/$RELEASE_ID"
+          echo "Checking the existing tag $TAG"
+          actual="$(gh api "repos/$GH_REPO/commits/$TAG" --jq '.sha')"
+          echo "$actual"
+          test "$actual" = "$RELEASE_COMMIT"
+          cat > notes.md <<'NOTES'
+          PiForge calculates and verifies decimal digits of π, e, ln(2) and ln(10). Each package includes a desktop app, the Rust command-line engine and its native GMP library.
+
+          ## Apple Silicon · macOS 13 or later
+          Download **PiForge-4.2.1-macOS-arm64.zip**, unzip it and drag **PiForge.app** to Applications. This build uses the multithreaded ARM64 CPU. It includes batch continuation, progress and timing, a speed test, verification and optional checkpoints. It has an ad hoc signature and has not been notarized by Apple. Review [Apple’s guidance for downloaded apps](https://support.apple.com/en-us/102445) if macOS displays a warning.
+
+          ## Windows x64
+          Download **PiForge-4.2.1-Windows-x64.zip** and extract the entire folder. Open **PiForge Desktop.exe**. Keep the included worker and GMP DLL beside it. This is the same Windows package distributed in the 4.2.1 preview, with optional CUDA and OpenCL acceleration and CPU versus GPU comparisons.
+
+          ## Quick check
+          For a first calculation, choose π and enter **1M**. The apps check the arithmetic and read back the saved file. **Speed test** checks the digits without saving them. The attached **SHA256SUMS.txt** lists the checksum of each ZIP.
+
+          [Mac build and tests](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/runs/52977732087) · [Windows build and tests](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/runs/52729978719)
+          NOTES
+          api="repos/$GH_REPO/releases"
+          gh api "$api?per_page=100" --paginate --slurp | jq --arg t "$TAG" '[.[][] | select(.tag_name == $t)]' > matches.json
+          echo "Matching releases"
+          jq '.[] | {id,tag_name,draft,author:.author.login}' matches.json
+          if [ "$(jq length matches.json)" = 0 ]; then
+            echo "Creating a draft for the existing tag"
+            gh api "$api" -f tag_name="$TAG" -f target_commitish="$RELEASE_COMMIT" -f name="PiForge 4.2.1 for Apple Silicon and Windows" -F body=@notes.md -F draft=true > status.json
+          else
+            test "$(jq length matches.json)" = 1
+            jq '.[0]' matches.json > status.json
+          fi
+          jq -e --arg t "$TAG" '(.tag_name == $t) and (.name == "PiForge 4.2.1 for Apple Silicon and Windows") and (.author.login == "github-actions[bot]") and (.prerelease == false)' status.json
+          id="$(jq -er '.id | numbers' status.json)"
+          echo "Checking release $id"
+          release="$api/$id"
+          for file in "$WIN" "$MAC" SHA256SUMS.txt; do
+            if jq -e --arg f "$file" 'any(.assets[]; .name == $f)' status.json >/dev/null; then continue; fi
+            jq -e '.draft == true' status.json
+            echo "Uploading $file"
+            curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary "@$file" "https://uploads.github.com/repos/$GH_REPO/releases/$id/assets?name=$file" | jq -e '.state == "uploaded"'
+          done
           gh api "$release" > status.json
           jq '{id,tag_name,author:.author.login,draft,prerelease,html_url,assets:[.assets[] | {name,state,digest}]}' status.json
           jq -e --arg t "$TAG" --arg w "$WIN" --arg m "$MAC" '(.tag_name == $t) and (.prerelease == false) and (.assets | length == 3) and ([.assets[] | select(.state == "uploaded") | .name] | sort == ([$w, $m, "SHA256SUMS.txt"] | sort))' status.json
@@ -55,6 +91,7 @@ jobs:
           done
           for try in 1 2 3; do
             if [ "$(gh api "$release" --jq '.draft')" != true ]; then break; fi
+            echo "Publishing $id, attempt $try"
             if gh api -X PATCH "$release" -F draft=false --jq '.html_url'; then break; fi
             sleep 5
           done
