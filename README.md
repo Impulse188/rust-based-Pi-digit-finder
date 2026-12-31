@@ -2,9 +2,22 @@
 
 Calculate π, Euler’s number e, or the natural logarithm of 2 or 10. The Rust engine uses parallel CPU workers for every constant and can offload large π multiplications to a dedicated GPU. Digits are truncated. Three decimal places of π give `3.141`.
 
-## Run on Windows
+## Desktop downloads
 
-1. Open [Windows builds](https://github.com/Impulse188/rust-based-Pi-digit-finder/actions/workflows/windows.yml) while signed into GitHub. Choose a successful run and download **PiForge-4.2.1-Windows-x64** under **Artifacts**.
+[PiForge 4.2.1 on GitHub Releases](https://github.com/Impulse188/rust-based-Pi-digit-finder/releases/tag/v4.2.1) includes both desktop builds and their SHA-256 checksums.
+
+### Apple Silicon
+
+1. Download **PiForge-4.2.1-macOS-arm64.zip** on a Mac with an M-series processor and macOS 13 Ventura or later.
+2. Extract the ZIP and drag **PiForge.app** to Applications. It includes the Rust engine and ARM64 GMP. The app has an ad hoc signature and has not been notarized by Apple. Check the download against **SHA256SUMS.txt** and review [Apple’s guidance on downloaded apps](https://support.apple.com/en-us/102445) if macOS displays a warning.
+3. Open the app, choose π, e, ln(2) or ln(10), enter a digit count and choose **Calculate**. Select **Show in Finder** to locate the checked result. **Next batch** starts after the previous result. **Speed test** runs a checked π calculation from zero without saving output.
+4. Use **Keep checkpoints** to retain reusable series work. Choose the same output folder in a later session to reuse it. Elapsed time and the batch count apply to the current session.
+
+The Mac app uses the multithreaded CPU. The GPU selector, saved Windows session format, CPU versus GPU comparison and optional y-cruncher launcher are Windows desktop features. The bundled CLI is at `/Applications/PiForge.app/Contents/MacOS/piforge`. See the [Mac quick start](mac/ReadMe.txt).
+
+### Windows x64
+
+1. Download **PiForge-4.2.1-Windows-x64.zip** from [GitHub Releases](https://github.com/Impulse188/rust-based-Pi-digit-finder/releases/tag/v4.2.1).
 2. Extract the entire ZIP and open **PiForge Desktop.exe**. Keep **piforge.exe** and **libgmp-10.dll** beside it.
 3. Select the constant in the title bar. Enter **Digits per batch**, such as `10M`. Leave **Start after** at zero, or enter a count of decimal places to skip.
 4. For π, choose **Auto**, a detected GPU or **CPU only**. **Use file** checks a decimal prefix during the first batch. **Extra verification** repeats the calculation with Ramanujan’s formula.
@@ -210,7 +223,7 @@ The temporary `.piforge-hybrid` directory has no resumable series state. The def
 
 For checkpoints, omit `--hybrid` and specify `--work-dir`. The workspace holds a locked `.piforge-v2` subdirectory. Completed tiles are saved separately until the entire prefix passes arithmetic checks. The program validates formula, range, version, sizes and SHA-256 before using a saved state. Interrupted calculations restart from the completed tiles for the same request. Interrupted final division and conversion restart from the saved sum. Reuse the same directory and command. For a much smaller target use another directory. Keep all checkpoint files until you have verified your output.
 
-On 64-bit Windows and Linux the workspace also backs large temporary allocations with local files. The OS controls resident memory. These files are separate from persistent checkpoints. Above one billion total places the regular CLI defaults to `pi-work` and lowers the mapping threshold from 64 MiB to 8 MiB. Set `PIFORGE_MAP_MIB` to 1 through 1024 to change the threshold. Unsupported mapping reservations may fall back to the heap. The live byte count measures mappings, not physical writes.
+On 64-bit Windows, Linux and macOS the workspace also backs large temporary allocations with local files. The OS controls resident memory. These files are separate from persistent checkpoints. Above one billion total places the regular CLI defaults to `pi-work` and lowers the mapping threshold from 64 MiB to 8 MiB. Set `PIFORGE_MAP_MIB` to 1 through 1024 to change the threshold. Unsupported mapping reservations may fall back to the heap. The live byte count measures mappings, not physical writes.
 
 Use a local SSD with sufficient free space. Estimates are approximate. Full verification stores a second series state. A full drive, memory pressure or filesystem limit can interrupt a job. Start with a modest run, check actual usage and use `--plan` before scaling up. At trillion-digit offsets, storage requirements alone can exceed the capacity of a laptop by orders of magnitude.
 
@@ -258,6 +271,17 @@ The Rust executable is in `target/release/`. On 64-bit Windows, build the deskto
 ```
 
 ### Optional native CPU arithmetic
+
+On Apple Silicon, install Xcode command line tools and native stable Rust. From a fresh source checkout, run the following to build the native app, sign it locally, and test it after extracting the ZIP.
+
+```bash
+export MACOSX_DEPLOYMENT_TARGET=13.0
+bash native/macos-gmp.sh
+cargo build --release --locked
+bash mac/bundle.sh
+```
+
+The ZIP is in `dist-mac/`. See [the Mac workflow](.github/workflows/macos.yml) for the full test suite. The macOS disk allocator unlinks each temporary file before preallocation. Its memory planner uses two thirds of installed unified memory as an initial estimate, then applies the hybrid budget. Actual free memory varies with other applications.
 
 A plain Windows Cargo build works without GMP. To match the packaged performance, place the supplied `libgmp-10.dll` in `target/release/` and beside the unit test binary shown by `cargo test --release --locked --no-run`. Cargo can use a separate build folder for each test executable. The [native build script](native/windows-gmp.sh) builds the replacement DLL from an unmodified, hash-checked source archive with runtime CPU selection. Run `bash native/windows-gmp.sh` on x64 Linux with the packages listed in the script. The result is in `native-out/`. The distribution includes the build script, original source, copyright notices and license texts under `GMP/`. The GNU MP library is dynamically linked and may be replaced with an ABI-compatible version.
 

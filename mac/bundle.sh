@@ -50,7 +50,7 @@ for item in "$lib" "$bin/piforge" "$bin/PiForgeDesktop"; do
     file "$item"
     test "$(lipo -archs "$item")" = arm64
     otool -L "$item"
-    if otool -L "$item" | grep -E '(/opt/homebrew/|/usr/local/|/Users/|/private/var/)'; then exit 1; fi
+    if otool -L "$item" | tail -n +2 | grep -E '(/opt/homebrew/|/usr/local/|/Users/|/private/var/)'; then exit 1; fi
     codesign --force --sign - --timestamp=none "$item"
 done
 codesign --force --sign - --timestamp=none "$app"
@@ -60,7 +60,9 @@ ditto -x -k "dist-mac/$name.zip" "$tmp/unpacked"
 extracted="$tmp/unpacked/$name/PiForge.app"
 codesign --verify --deep --strict --verbose=2 "$extracted"
 mkdir -p previews
-PIFORGE_PREVIEWS="$PWD/previews" "$extracted/Contents/MacOS/PiForgeDesktop" --self-test
+runviews=$(mktemp -d "$PWD/previews/check.XXXXXX")
+PIFORGE_PREVIEWS="$runviews" "$extracted/Contents/MacOS/PiForgeDesktop" --self-test
+cp "$runviews/"*.png previews/
 "$extracted/Contents/MacOS/piforge" 1m --verify --cpu -o "$tmp/unpacked.txt" 2>&1 | tee "$tmp/trace.txt"
 grep 'CPU arithmetic: GMP arm64' "$tmp/trace.txt"
 echo "b50ea720602439dcb8a56265b75fadfa4d0a0fbd46d9705693dde14b8a053fb0  $tmp/unpacked.txt" | shasum -a 256 -c -

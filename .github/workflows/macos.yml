@@ -33,7 +33,9 @@ jobs:
           swiftc -version
           rustup default stable
           rustc -Vv | grep 'host: aarch64-apple-darwin'
-      - uses: actions/cache@v4
+      - name: Type check SwiftUI for the deployment target
+        run: swiftc -swift-version 5 -parse-as-library -typecheck -target arm64-apple-macos13.0 mac/*.swift
+      - uses: actions/cache/restore@v4
         id: gmp
         with:
           path: native-mac
@@ -41,7 +43,12 @@ jobs:
       - name: Compile the native arm64 GMP library
         if: steps.gmp.outputs.cache-hit != 'true'
         run: bash native/macos-gmp.sh
-      - uses: actions/cache@v4
+      - uses: actions/cache/save@v4
+        if: steps.gmp.outputs.cache-hit != 'true'
+        with:
+          path: native-mac
+          key: ${{ steps.gmp.outputs.cache-primary-key }}
+      - uses: actions/cache/restore@v4
         id: worker
         with:
           path: target/release/piforge
@@ -51,9 +58,18 @@ jobs:
         env:
           PIFORGE_REQUIRE_GMP: '1'
         run: |
-          mkdir -p target/release/deps
+          cargo test --release --locked --no-run --message-format=json > compiled.jsonl
+          # Cargo can put its test harness in a per-target build directory.
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          for line in open('compiled.jsonl'):
+              entry = json.loads(line)
+              if entry.get('executable'):
+                  dest = pathlib.Path(entry['executable']).parent
+                  print('Staging GMP beside', entry['executable'])
+                  shutil.copy2('native-mac/libgmp.10.dylib', dest / 'libgmp.10.dylib')
+          PY
           cp native-mac/libgmp.10.dylib target/release/
-          cp native-mac/libgmp.10.dylib target/release/deps/
           cargo test --release --locked -- --include-ignored
           cargo build --release --locked
       - name: Verify the ARM binary and compare a million digits with MPFR
@@ -68,6 +84,11 @@ jobs:
           "$exe" 1m --check test.txt
           PIFORGE_PORTABLE=1 "$exe" 100k --cpu --speed-test
           "$exe" 10m --cpu --speed-test
+      - uses: actions/cache/save@v4
+        if: steps.worker.outputs.cache-hit != 'true'
+        with:
+          path: target/release/piforge
+          key: ${{ steps.worker.outputs.cache-primary-key }}
       - name: Build, sign, extract and exercise the SwiftUI app
         timeout-minutes: 8
         run: bash mac/bundle.sh
