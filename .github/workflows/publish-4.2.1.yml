@@ -8,7 +8,7 @@ concurrency: piforge-release-4-2-1
 jobs:
   publish:
     # This one-shot job only runs for this tagged build and the checked branch state.
-    if: github.repository == 'Impulse188/rust-based-Pi-digit-finder' && github.event.before == '23f15bab556899294f07e67778da80556edf9ebc'
+    if: github.repository == 'Impulse188/rust-based-Pi-digit-finder' && github.event.before == '0f26d7fe44cccc04884bd9eb952fe69befc96093'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -66,7 +66,8 @@ jobs:
           jq '.[] | {id,tag_name,draft,author:.author.login}' matches.json
           if [ "$(jq length matches.json)" = 0 ]; then
             echo "Creating a draft for the existing tag"
-            gh api "$api" -f tag_name="$TAG" -f target_commitish="$RELEASE_COMMIT" -f name="PiForge 4.2.1 for Apple Silicon and Windows" -F body=@notes.md -F draft=true > status.json
+            # The tag already exists and was verified above. Only attach a release.
+            gh api "$api" -f tag_name="$TAG" -f name="PiForge 4.2.1 for Apple Silicon and Windows" -F body=@notes.md -F draft=true > status.json
           else
             test "$(jq length matches.json)" = 1
             jq '.[0]' matches.json > status.json
